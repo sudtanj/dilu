@@ -33,5 +33,17 @@ credential() {
 
 user=$(LC_ALL=C credential DOCKER_HUB_KEY)
 token=$(LC_ALL=C credential DOCKERHUB_TOKEN)
-printf '%s' "$token" | docker login docker.io -u "$user" --password-stdin
+shape() {
+	local p=no c=no a=no
+	[[ $2 == dckr_pat_* ]] && p=yes
+	[[ $2 == *:* ]] && c=yes
+	[[ $2 == *@* ]] && a=yes
+	echo "$1: length ${#2}, dckr_pat_ prefix $p, contains ':' $c, contains '@' $a" >&2
+}
+if ! printf '%s' "$token" | docker login docker.io -u "$user" --password-stdin; then
+	shape DOCKER_HUB_KEY "$user"
+	shape DOCKERHUB_TOKEN "$token"
+	echo "::error::docker login failed; DOCKER_HUB_KEY must hold the Docker Hub username, DOCKERHUB_TOKEN an access token" >&2
+	exit 1
+fi
 echo "smoke_id=$(field DOCKER_HUB_KEY id)" >>"$GITHUB_OUTPUT"
