@@ -1,0 +1,157 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REPO: docker.io/sudtanj/dilu-runner
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      ref: ${{ steps.push.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint
+        run: make lint
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          tags: dilu-runner:ci
+          cache-from: type=gha
+          # Only trusted pushes write the cache; pull requests read it.
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}
+
+      - name: Test
+        run: make test IMAGE=dilu-runner:ci
+
+      - name: Size budget
+        run: make check-size IMAGE=dilu-runner:ci
+
+      - name: Vulnerability scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: dilu-runner:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Load Docker Hub credentials from Bitwarden
+        if: github.event_name == 'push'
+        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
+        with:
+          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
+          secrets: |
+            ${{ vars.BWS_ID_DOCKER_HUB_KEY }} > DOCKER_HUB_KEY
+            ${{ vars.BWS_ID_DOCKERHUB_TOKEN }} > DOCKERHUB_TOKEN
+
+      - name: Docker Hub login
+        if: github.event_name == 'push'
+        run: printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io -u "$DOCKER_HUB_KEY" --password-stdin
+
+      - name: Push
+        id: push
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          tag="$REPO:sha-$GITHUB_SHA"
+          # Fail closed: only a registry "not found" counts as absent.
+          if out=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}' 2>&1); then
+            echo "$tag already exists; keeping the published image"
+          elif [[ $out == *"not found"* ]]; then
+            docker tag dilu-runner:ci "$tag"
+            docker push "$tag"
+          else
+            echo "::error::cannot inspect $tag: $out"
+            exit 1
+          fi
+          digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
+          echo "ref=$REPO@$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Docker Hub logout
+        if: always() && github.event_name == 'push'
+        run: docker logout docker.io
+
+  smoke:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container:
+      image: ${{ needs.build.outputs.ref }}
+    steps:
+      - name: Load a Bitwarden secret through dilu-env
+        shell: dilu-env bash --noprofile --norc -euo pipefail {0}
+        env:
+          BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+          DILU_SECRETS: SMOKE_VALUE=${{ vars.BWS_ID_DOCKER_HUB_KEY }}
+        run: |
+          [[ -n ${SMOKE_VALUE:-} ]] || { echo "SMOKE_VALUE missing"; exit 1; }
+          [[ -z ${BWS_ACCESS_TOKEN:-} ]] || { echo "BWS_ACCESS_TOKEN leaked into the step"; exit 1; }
+          # No process in the container may still carry the token in its startup environment.
+          for f in /proc/[0-9]*/environ; do
+            mapfile -d '' vars < "$f" 2>/dev/null || continue
+            for v in "${vars[@]}"; do
+              [[ $v != BWS_ACCESS_TOKEN=* ]] || { echo "token visible in $f"; exit 1; }
+            done
+          done
+          echo "loaded value (should print ***): $SMOKE_VALUE"
+          echo "bash $BASH_VERSION, uid $EUID"
+
+  # Version tags point at the digest the smoke job just tested.
+  tag:
+    needs: [build, smoke]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Load Docker Hub credentials from Bitwarden
+        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
+        with:
+          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
+          secrets: |
+            ${{ vars.BWS_ID_DOCKER_HUB_KEY }} > DOCKER_HUB_KEY
+            ${{ vars.BWS_ID_DOCKERHUB_TOKEN }} > DOCKERHUB_TOKEN
+
+      - name: Docker Hub login
+        run: printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io -u "$DOCKER_HUB_KEY" --password-stdin
+
+      - name: Tag version
+        env:
+          REF: ${{ needs.build.outputs.ref }}
+        run: |
+          set -euo pipefail
+          tag="$REPO:${GITHUB_REF_NAME#v}"
+          if out=$(docker buildx imagetools inspect "$tag" 2>&1); then
+            echo "::error::$tag already exists; version tags are immutable"
+            exit 1
+          elif [[ $out != *"not found"* ]]; then
+            echo "::error::cannot inspect $tag: $out"
+            exit 1
+          fi
+          docker buildx imagetools create -t "$tag" "$REF"
+
+      - name: Docker Hub logout
+        if: always()
+        run: docker logout docker.io

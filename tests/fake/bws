@@ -1,0 +1,28 @@
+#!/usr/bin/bash
+# Test double for `bws run --uuids-as-keynames --shell SHELL -- CMD`: runs `SHELL -c CMD` with the secrets in `_<uuid>` variables.
+# FAKE_BWS_SECRETS: whitespace-separated SECRET_ID=VALUE pairs to inject (values without spaces).
+# FAKE_BWS_ESCAPES: when set, decode \n (newline), \r (carriage return) and \s (space) in those values.
+# FAKE_BWS_FAIL: when set, exit 1 like a network or auth failure.
+set -euo pipefail
+if [[ $# -ne 6 || $1 != run || $2 != --uuids-as-keynames || $3 != --shell || $5 != -- ]]; then
+	printf 'fake bws: unexpected arguments: %s\n' "$*" >&2
+	exit 99
+fi
+if [[ -n ${FAKE_BWS_FAIL:-} ]]; then
+	printf 'Error: failed to authenticate\n' >&2
+	exit 1
+fi
+unset BWS_ACCESS_TOKEN
+read -r -a secrets <<<"${FAKE_BWS_SECRETS:-}"
+for s in "${secrets[@]}"; do
+	id=${s%%=*}
+	val=${s#*=}
+	if [[ -n ${FAKE_BWS_ESCAPES:-} ]]; then
+		val=${val//'\n'/$'\n'}
+		val=${val//'\r'/$'\r'}
+		val=${val//'\s'/ }
+	fi
+	export "_${id//-/_}=$val"
+done
+unset FAKE_BWS_SECRETS FAKE_BWS_ESCAPES FAKE_BWS_FAIL
+exec "$4" -c "$6"

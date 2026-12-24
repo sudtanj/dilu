@@ -1,0 +1,14 @@
+#!/usr/bin/bash
+# Keepalive for CI container jobs: GitHub Actions starts job containers with `tail -f /dev/null`.
+# Only that form is supported; the image ships no coreutils.
+set -euo pipefail
+if [[ $# -ne 2 || $1 != -f || $2 != /dev/null ]]; then
+	printf 'tail: only "tail -f /dev/null" is supported in this image\n' >&2
+	exit 64
+fi
+trap 'exit 0' TERM INT
+# Holding both ends of an anonymous pipe makes read block without polling.
+exec {fd}<> <(:)
+while :; do
+	read -r -t 86400 -u "$fd" _ || :
+done
