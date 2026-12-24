@@ -122,7 +122,7 @@ Steps still need a shell, so Dilu adds exactly one and nothing around it.
   The workflow MUST NOT overwrite a version tag that already exists, and MUST point a version tag
   only at the digest the smoke job passed.
 - The workflow MUST load Docker Hub credentials from Bitwarden Secrets Manager into
-  `DOCKER_HUB_KEY` (username) and `DOCKERHUB_TOKEN` (access token). The only Bitwarden credential
+  `DOCKERHUB_TOKEN` and `DOCKER_HUB_KEY` (access tokens; the user is the image namespace). The only Bitwarden credential
   stored in GitHub is the repository secret `BWS_ACCESS_TOKEN`; the workflow finds both secrets
   by their Bitwarden key, so GitHub holds no secret IDs.
 - The workflow MUST pass the token to `docker login` through stdin and log out in a step that

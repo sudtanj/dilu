@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Usage: dockerhub-login.sh IMAGE
-# Logs in to Docker Hub with the Bitwarden secrets keyed DOCKER_HUB_KEY (username) and
-# DOCKERHUB_TOKEN, read by the bws inside IMAGE, so GitHub stores only BWS_ACCESS_TOKEN.
+# Logs in to Docker Hub as the REPO namespace with the access token in the Bitwarden secret keyed
+# DOCKERHUB_TOKEN (or DOCKER_HUB_KEY), read by the bws inside IMAGE, so GitHub stores only BWS_ACCESS_TOKEN.
 # Writes smoke_id (the DOCKER_HUB_KEY secret ID) to GITHUB_OUTPUT for the smoke job.
 set -euo pipefail
 : "${BWS_ACCESS_TOKEN:?BWS_ACCESS_TOKEN is not set}"
+: "${REPO:?REPO is not set}"
 
 list=$(docker run --rm -e BWS_ACCESS_TOKEN --entrypoint /usr/local/bin/bws "$1" secret list -o json)
 
@@ -31,19 +32,15 @@ credential() {
 	printf '%s' "$v"
 }
 
-user=$(LC_ALL=C credential DOCKER_HUB_KEY)
-token=$(LC_ALL=C credential DOCKERHUB_TOKEN)
-shape() {
-	local p=no c=no a=no
-	[[ $2 == dckr_pat_* ]] && p=yes
-	[[ $2 == *:* ]] && c=yes
-	[[ $2 == *@* ]] && a=yes
-	echo "$1: length ${#2}, dckr_pat_ prefix $p, contains ':' $c, contains '@' $a" >&2
-}
-if ! printf '%s' "$token" | docker login docker.io -u "$user" --password-stdin; then
-	shape DOCKER_HUB_KEY "$user"
-	shape DOCKERHUB_TOKEN "$token"
-	echo "::error::docker login failed; DOCKER_HUB_KEY must hold the Docker Hub username, DOCKERHUB_TOKEN an access token" >&2
-	exit 1
-fi
-echo "smoke_id=$(field DOCKER_HUB_KEY id)" >>"$GITHUB_OUTPUT"
+# Both Bitwarden secrets hold Docker Hub access tokens; the account is the repository namespace.
+user=${REPO#docker.io/} user=${user%%/*}
+for key in DOCKERHUB_TOKEN DOCKER_HUB_KEY; do
+	token=$(LC_ALL=C credential "$key")
+	if printf '%s' "$token" | docker login docker.io -u "$user" --password-stdin; then
+		echo "smoke_id=$(field DOCKER_HUB_KEY id)" >>"$GITHUB_OUTPUT"
+		exit 0
+	fi
+	echo "docker login as $user with $key failed" >&2
+done
+echo "::error::neither DOCKERHUB_TOKEN nor DOCKER_HUB_KEY is a Docker Hub access token for $user" >&2
+exit 1

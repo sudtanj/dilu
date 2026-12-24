@@ -101,7 +101,7 @@ Trivy, and on pushes to `main` or `v*.*.*` tags pushes to Docker Hub and runs a 
 the pushed image. The only GitHub secret it needs is `BWS_ACCESS_TOKEN`, a machine-account token.
 `.github/dockerhub-login.sh` runs the built image's `bws` and looks up two Bitwarden secrets by key:
 
-- `DOCKER_HUB_KEY`: the Docker Hub username.
-- `DOCKERHUB_TOKEN`: a Docker Hub access token with push rights.
+- `DOCKERHUB_TOKEN`: a Docker Hub access token with push rights for the `sudtanj` account.
+- `DOCKER_HUB_KEY`: a second access token, tried if the first fails. The smoke job also loads it.
 
 The machine account must see exactly one secret with each key.
