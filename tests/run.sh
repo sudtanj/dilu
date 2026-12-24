@@ -276,9 +276,10 @@ if [[ $code == 0 && $out == *$'\nend' && $out != *tok-9f3a-token* && $out != *DI
 
 # shellcheck disable=SC2016
 run_env "${base[@]}" -- bash -c 'for v in "${!BWS_@}" "${!DILU_@}"; do echo "leak:$v"; done; echo done'
-if [[ $code == 0 && $out == done ]]; then pass "no BWS_* or DILU_* variable reaches the command"; else fail "no BWS_* or DILU_* variable reaches the command ($code: $out)"; fi
+if [[ $code == 0 && $out == "done" ]]; then pass "no BWS_* or DILU_* variable reaches the command"; else fail "no BWS_* or DILU_* variable reaches the command ($code: $out)"; fi
 
 # A planted exported function must not be honoured by dilu-env's own bash passes (-p).
+# shellcheck disable=SC2317 # printf is exported for the child, not called here
 planted() { printf() { echo PWNED; }; export -f printf; clean_env PATH="$PATH" "${base[@]}" dilu-env bash -c 'echo "$DB_PASS"' 2>&1; }
 out=$(planted)
 if [[ $out == '***' ]]; then pass "exported functions are not honoured by dilu-env"; else fail "exported functions are not honoured by dilu-env ($out)"; fi

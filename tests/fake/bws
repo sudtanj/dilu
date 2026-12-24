@@ -25,6 +25,7 @@ for s in "${secrets[@]}"; do
 	seen[$key]=1
 done
 # Mirror env_clear(): drop every exported variable except PATH.
+all=()
 for p in {A..Z} {a..z} _; do
 	eval "all=(\"\${!$p@}\")"
 	for v in "${all[@]}"; do
