@@ -5,7 +5,8 @@ Bitwarden Secrets Manager access token, and `dilu-env` loads the machine account
 that step's environment before your bash runs. Your secrets stay in Bitwarden, so switching CI vendors means
 editing YAML, not migrating secrets.
 
-Image: `docker.io/sudtanj/dilu-runner` (linux/amd64). Tags: `sha-<commit>` and `X.Y.Z`.
+Image: [`docker.io/sudtanj/dilu-runner`](https://hub.docker.com/r/sudtanj/dilu-runner) (linux/amd64). Tags:
+`sha-<commit>` and `X.Y.Z`.
 
 The image contains a distroless Debian base (glibc), a static bash 5.3 built without readline,
 history, completion or `/dev/tcp`, the `bws` CLI, `dilu-env`, and a `tail` keepalive shim. It has
