@@ -98,8 +98,10 @@ make check-size       # fail above 64 MiB
 
 The release workflow (`.github/workflows/release.yml`) runs the same targets, scans the image with
 Trivy, and on pushes to `main` or `v*.*.*` tags pushes to Docker Hub and runs a smoke job inside
-the pushed image. It reads the Docker Hub credentials from Bitwarden. Repository setup:
+the pushed image. The only GitHub secret it needs is `BWS_ACCESS_TOKEN`, a machine-account token.
+`.github/dockerhub-login.sh` runs the built image's `bws` and looks up two Bitwarden secrets by key:
 
-- Secret `BWS_ACCESS_TOKEN`: machine-account token with read access to the release secrets.
-- Variable `BWS_ID_DOCKER_HUB_KEY`: secret ID holding the Docker Hub username.
-- Variable `BWS_ID_DOCKERHUB_TOKEN`: secret ID holding a Docker Hub access token with push rights.
+- `DOCKER_HUB_KEY`: the Docker Hub username.
+- `DOCKERHUB_TOKEN`: a Docker Hub access token with push rights.
+
+The machine account must see exactly one secret with each key.

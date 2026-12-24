@@ -123,8 +123,8 @@ Steps still need a shell, so Dilu adds exactly one and nothing around it.
   only at the digest the smoke job passed.
 - The workflow MUST load Docker Hub credentials from Bitwarden Secrets Manager into
   `DOCKER_HUB_KEY` (username) and `DOCKERHUB_TOKEN` (access token). The only Bitwarden credential
-  stored in GitHub is the repository secret `BWS_ACCESS_TOKEN`; secret IDs live in the
-  repository variables `BWS_ID_DOCKER_HUB_KEY` and `BWS_ID_DOCKERHUB_TOKEN`.
+  stored in GitHub is the repository secret `BWS_ACCESS_TOKEN`; the workflow finds both secrets
+  by their Bitwarden key, so GitHub holds no secret IDs.
 - The workflow MUST pass the token to `docker login` through stdin and log out in a step that
   runs even when earlier steps fail.
 - Every third-party action MUST be pinned by full commit SHA. The workflow MUST declare minimal

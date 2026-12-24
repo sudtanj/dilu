@@ -1,5 +1,5 @@
 IMAGE ?= dilu-runner:dev
-SHELL_FILES := bin/dilu-env bin/tail tests/run.sh tests/fake/bws
+SHELL_FILES := bin/dilu-env bin/tail tests/run.sh tests/fake/bws .github/dockerhub-login.sh
 
 .PHONY: lint image test check-size
 

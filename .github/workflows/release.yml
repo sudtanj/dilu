@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       ref: ${{ steps.push.outputs.ref }}
+      smoke_id: ${{ steps.login.outputs.smoke_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,18 +58,12 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
-      - name: Load Docker Hub credentials from Bitwarden
+      - name: Docker Hub login with credentials from Bitwarden
+        id: login
         if: github.event_name == 'push'
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
-        with:
-          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
-          secrets: |
-            ${{ vars.BWS_ID_DOCKER_HUB_KEY }} > DOCKER_HUB_KEY
-            ${{ vars.BWS_ID_DOCKERHUB_TOKEN }} > DOCKERHUB_TOKEN
-
-      - name: Docker Hub login
-        if: github.event_name == 'push'
-        run: printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io -u "$DOCKER_HUB_KEY" --password-stdin
+        env:
+          BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+        run: .github/dockerhub-login.sh dilu-runner:ci
 
       - name: Push
         id: push
@@ -105,7 +100,7 @@ jobs:
         shell: dilu-env bash --noprofile --norc -euo pipefail {0}
         env:
           BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
-          DILU_SECRETS: SMOKE_VALUE=${{ vars.BWS_ID_DOCKER_HUB_KEY }}
+          DILU_SECRETS: SMOKE_VALUE=${{ needs.build.outputs.smoke_id }}
         run: |
           [[ -n ${SMOKE_VALUE:-} ]] || { echo "SMOKE_VALUE missing"; exit 1; }
           [[ -z ${BWS_ACCESS_TOKEN:-} ]] || { echo "BWS_ACCESS_TOKEN leaked into the step"; exit 1; }
@@ -126,16 +121,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Load Docker Hub credentials from Bitwarden
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
-          secrets: |
-            ${{ vars.BWS_ID_DOCKER_HUB_KEY }} > DOCKER_HUB_KEY
-            ${{ vars.BWS_ID_DOCKERHUB_TOKEN }} > DOCKERHUB_TOKEN
+          persist-credentials: false
 
-      - name: Docker Hub login
-        run: printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io -u "$DOCKER_HUB_KEY" --password-stdin
+      - name: Docker Hub login with credentials from Bitwarden
+        env:
+          BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+          REF: ${{ needs.build.outputs.ref }}
+        run: .github/dockerhub-login.sh "$REF"
 
       - name: Tag version
         env:
