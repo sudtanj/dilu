@@ -18,9 +18,20 @@ field() {
 	jq -r --arg k "$1" ".[] | select(.key == \$k) | .$2" <<<"$list"
 }
 
-user=$(field DOCKER_HUB_KEY value)
-token=$(field DOCKERHUB_TOKEN value)
-echo "::add-mask::$user"
-echo "::add-mask::$token"
+# Pasted secrets often carry a trailing newline or CR, which docker sends as a malformed header.
+credential() {
+	local v
+	v=$(field "$1" value | tr -d '\r')
+	v=${v#"${v%%[![:space:]]*}"} v=${v%"${v##*[![:space:]]}"}
+	echo "::add-mask::$v" >&2
+	if [[ -z $v || $v == *[![:graph:]]* ]]; then
+		echo "::error::Bitwarden secret $1 is empty or contains spaces or non-printable/non-ASCII characters (length ${#v})" >&2
+		return 1
+	fi
+	printf '%s' "$v"
+}
+
+user=$(LC_ALL=C credential DOCKER_HUB_KEY)
+token=$(LC_ALL=C credential DOCKERHUB_TOKEN)
 printf '%s' "$token" | docker login docker.io -u "$user" --password-stdin
 echo "smoke_id=$(field DOCKER_HUB_KEY id)" >>"$GITHUB_OUTPUT"
