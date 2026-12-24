@@ -34,8 +34,8 @@ memory scopes them to the step that asked.
 ### III. Vendor-Neutral Pipeline Environment
 
 - Dilu MUST work as the job image on any CI vendor that runs steps inside a container with
-  `bash`. Using it MUST need only the image reference, two environment variables
-  (`BWS_ACCESS_TOKEN`, `DILU_SECRETS`) and the `dilu-env` command in YAML.
+  `bash`. Using it MUST need only the image reference, one environment variable
+  (`BWS_ACCESS_TOKEN`) and the `dilu-env` command in YAML.
 - Vendor-specific behaviour (for example GitHub's `::add-mask::`) MUST be an addition that
   switches on from the vendor's own environment variables, never a requirement.
 - `make lint` and `make test` MUST run the same checks locally that CI runs.
@@ -54,9 +54,9 @@ Rationale: a pipeline image holds deploy keys and tokens. One leaked log line ca
 
 ### V. Fail Closed
 
-- If the access token is missing, a declared secret is malformed, Bitwarden is unreachable, or a
-  declared secret ID does not resolve, `dilu-env` MUST exit non-zero without running the wrapped
-  command. Error messages MUST name the secret ID or variable, never a value.
+- If the access token is missing or Bitwarden is unreachable or returns an error, `dilu-env` MUST
+  exit non-zero without running the wrapped command. Error messages MUST name the secret key,
+  never a value.
 - `dilu-env` MUST NOT retry by re-running the wrapped command, since that command may have side
   effects. Pipeline-level retries are the user's choice.
 - The wrapped command's exit code MUST pass through unchanged.
@@ -80,13 +80,12 @@ Rationale: people trust this image with their credentials; that trust needs proo
 
 - v1 supports Bitwarden Secrets Manager through the `bws` CLI, authenticated with a
   machine-account access token in `BWS_ACCESS_TOKEN`.
-- A pipeline MUST declare each secret it needs as `NAME=SECRET_ID` in `DILU_SECRETS`. `dilu-env`
-  MUST export only declared secrets, under the declared names, and MUST remove every other
-  secret `bws` returned.
-- Names MUST be upper-case variable names, MUST be unique, and MUST NOT use the `BWS_`, `DILU_`,
+- `dilu-env` MUST export every secret the machine account can read, under its Bitwarden key.
+  Pipelines scope what they receive through the machine account's project access.
+- Keys MUST be upper-case variable names. `dilu-env` MUST skip keys that use the `BWS_`, `DILU_`,
   `BASH_` or `LD_` prefixes or shadow shell variables such as `PATH`, `HOME` and `IFS`.
 - `bws` MUST exit before the wrapped command starts, so no ancestor of that command holds the
-  token or undeclared secrets in its process environment.
+  token in its process environment.
 - The Bitwarden password manager vault (`bw`, usernames and passwords) is deferred to a later
   version; adding it MUST keep the base image within Principle I's budget, for example as a
   separate image tag.

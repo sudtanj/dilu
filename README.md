@@ -1,8 +1,8 @@
 # Dilu (的卢)
 
-Dilu is a distroless container image for CI jobs. You name it as your job image, declare which
-Bitwarden Secrets Manager secrets a step needs, and `dilu-env` loads them into that step's
-environment before your bash runs. Your secrets stay in Bitwarden, so switching CI vendors means
+Dilu is a distroless container image for CI jobs. You name it as your job image, give a step a
+Bitwarden Secrets Manager access token, and `dilu-env` loads the machine account's secrets into
+that step's environment before your bash runs. Your secrets stay in Bitwarden, so switching CI vendors means
 editing YAML, not migrating secrets.
 
 Image: `docker.io/sudtanj/dilu-runner` (linux/amd64). Tags: `sha-<commit>` and `X.Y.Z`.
@@ -13,26 +13,25 @@ no package manager, no coreutils and no downloader, and it runs as `nonroot` (ui
 
 ## How it works
 
-Set two environment variables on the step:
-
-- `BWS_ACCESS_TOKEN`: a Bitwarden machine-account access token, stored as a CI secret.
-- `DILU_SECRETS`: whitespace-separated `NAME=SECRET_ID` pairs. Names are upper-case (`[A-Z][A-Z0-9_]*`);
-  `dilu-env` rejects duplicates, the `BWS_`, `DILU_`, `BASH_` and `LD_` prefixes, and shell variables
-  such as `PATH`, `HOME` and `IFS`.
-
-Then run your command through `dilu-env`:
+Set `BWS_ACCESS_TOKEN` on the step to a Bitwarden machine-account access token stored as a CI
+secret, then run your command through `dilu-env`:
 
 ```bash
 dilu-env -- ./deploy.sh
 ```
 
-`dilu-env` fetches the secrets, exports each one under its `NAME`, removes `BWS_ACCESS_TOKEN` and
-every undeclared secret from the environment, and replaces secret values with `***` in the
-command's stdout and stderr. On GitHub Actions it also registers each value with `::add-mask::`.
+`dilu-env` loads every secret the machine account can read and exports each one under its
+Bitwarden key, so a secret keyed `DB_PASSWORD` becomes `$DB_PASSWORD`. It removes
+`BWS_ACCESS_TOKEN` from the environment and replaces secret values with `***` in the command's
+stdout and stderr. On GitHub Actions it also registers each value with `::add-mask::`.
 
-It exits before running your command when the token is missing, an entry is malformed (exit 64),
-a secret ID does not resolve (exit 65), or Bitwarden returns an error. Otherwise it exits with your
-command's exit code.
+Keys must be upper-case (`[A-Z][A-Z0-9_]*`). `dilu-env` skips, with a warning, lower-case keys,
+the `BWS_`, `DILU_`, `BASH_` and `LD_` prefixes, and variables bash itself uses, such as `HOME`,
+`IFS`, `UID`, `RANDOM` and `TMOUT`. It ignores a secret keyed `PATH`. Two secrets with the same key
+make `bws` fail. A secret replaces a job variable with the same name, such as `GITHUB_TOKEN`.
+
+It exits before running your command when the token is missing (exit 64) or Bitwarden returns an
+error. Otherwise it exits with your command's exit code.
 
 ## GitHub Actions
 
@@ -47,9 +46,6 @@ jobs:
         shell: dilu-env bash --noprofile --norc -euo pipefail {0}
         env:
           BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
-          DILU_SECRETS: >-
-            DB_PASSWORD=0b6f1d3e-6c5a-4a8e-9a37-1f0c2d3e4f50
-            API_KEY=7c9e6679-7425-40de-944b-e07fc1f90ae7
 ```
 
 Put the `shell:` line and `BWS_ACCESS_TOKEN` on the steps that need secrets, not on the job, so
@@ -62,8 +58,6 @@ other steps never see the token. Steps without them run in the image's plain bas
 ```yaml
 deploy:
   image: docker.io/sudtanj/dilu-runner:0.1.0
-  variables:
-    DILU_SECRETS: "DB_PASSWORD=0b6f1d3e-6c5a-4a8e-9a37-1f0c2d3e4f50"
   script:
     - dilu-env -- ./deploy.sh
 ```
@@ -82,8 +76,8 @@ Store `BWS_ACCESS_TOKEN` as a masked CI/CD variable.
 - Variables that steer `bws`, such as `BWS_SERVER_URL`, pass through. An earlier step that can
   write `GITHUB_ENV` can point them at another server; keep untrusted steps out of jobs that
   load secrets.
-- `bws` fetches every secret the machine account can read, then `dilu-env` drops the ones you did
-  not declare. Scope the machine account to the projects a pipeline needs.
+- Every step that runs through `dilu-env` gets every secret the machine account can read. Give
+  each pipeline its own machine account, scoped to the projects it needs.
 - A failed Bitwarden call is not retried, because the retry would re-run your command. Retry the
   CI job instead.
 

@@ -22,7 +22,6 @@ jobs:
     timeout-minutes: 30
     outputs:
       ref: ${{ steps.push.outputs.ref }}
-      smoke_id: ${{ steps.login.outputs.smoke_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,13 +95,12 @@ jobs:
     container:
       image: ${{ needs.build.outputs.ref }}
     steps:
-      - name: Load a Bitwarden secret through dilu-env
+      - name: Load Bitwarden secrets through dilu-env
         shell: dilu-env bash --noprofile --norc -euo pipefail {0}
         env:
           BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
-          DILU_SECRETS: SMOKE_VALUE=${{ needs.build.outputs.smoke_id }}
         run: |
-          [[ -n ${SMOKE_VALUE:-} ]] || { echo "SMOKE_VALUE missing"; exit 1; }
+          [[ -n ${DOCKERHUB_TOKEN:-${DOCKER_HUB_KEY:-}} ]] || { echo "no Docker Hub token loaded"; exit 1; }
           [[ -z ${BWS_ACCESS_TOKEN:-} ]] || { echo "BWS_ACCESS_TOKEN leaked into the step"; exit 1; }
           # No process in the container may still carry the token in its startup environment.
           for f in /proc/[0-9]*/environ; do
@@ -111,7 +109,7 @@ jobs:
               [[ $v != BWS_ACCESS_TOKEN=* ]] || { echo "token visible in $f"; exit 1; }
             done
           done
-          echo "loaded value (should print ***): $SMOKE_VALUE"
+          echo "loaded value (should print ***): ${DOCKERHUB_TOKEN:-$DOCKER_HUB_KEY}"
           echo "bash $BASH_VERSION, uid $EUID"
 
   # Version tags point at the digest the smoke job just tested.

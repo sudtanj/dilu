@@ -1,13 +1,11 @@
 #!/usr/bin/bash -p
 # Usage: dilu-env [--] COMMAND [ARG...]
-# Loads the Bitwarden Secrets Manager secrets declared in DILU_SECRETS ("NAME=SECRET_ID",
-# whitespace-separated) into COMMAND's environment and masks their values in its output.
+# Loads every Bitwarden Secrets Manager secret the machine account in BWS_ACCESS_TOKEN can read
+# into COMMAND's environment, named by its key, and masks their values in its output.
 # -p: ignore BASH_ENV, SHELLOPTS and exported functions that an earlier CI step may have planted.
 set -euo pipefail
 
 die() { printf 'dilu-env: %s\n' "$1" >&2; exit "${2:-64}"; }
-
-uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
 mask_stream() {
 	local line v
@@ -19,16 +17,33 @@ mask_stream() {
 	done
 }
 
-# Dump mode: bws runs `dilu-env -c --dilu-dump` as its --shell, with every secret it can read in
-# `_<uuid>` variables. Print the declared ones as shell assignments for the caller to eval.
+# Dump mode: bws runs `dilu-env -c --dilu-dump` as its --shell with --no-inherit-env, so the
+# environment holds only PATH, bash's own variables and the secrets. Print the secrets for eval.
 if [[ ${1:-} == -c && ${2:-} == --dilu-dump ]]; then
-	read -r -a map <<<"${DILU_MAP:-}"
-	for pair in "${map[@]}"; do
-		name=${pair%%=*} id=${pair#*=}
-		src="_${id//-/_}"
-		[[ -n ${!src+x} ]] || die "secret $id (for $name) was not returned by Bitwarden; check the ID and the machine account's access" 65
-		printf 'export %s=%q\n' "$name" "${!src}"
+	all=() names=()
+	for p in {A..Z} {a..z} _; do
+		eval "all+=(\"\${!$p@}\")"
 	done
+	for name in "${all[@]}"; do
+		[[ -v $name && ${!name@a} == *x* ]] || continue
+		case $name in
+		PATH | PWD | OLDPWD | SHLVL | _) continue ;;
+		BWS_* | DILU_* | BASH_* | LD_* | IFS | HOME | ENV | SHELLOPTS | BASHOPTS | UID | EUID | PPID | GROUPS | \
+			BASHPID | RANDOM | SRANDOM | SECONDS | LINENO | EPOCHSECONDS | EPOCHREALTIME | HISTCMD | \
+			OPTIND | OPTARG | OPTERR | FUNCNAME | TMOUT | PS4 | POSIXLY_CORRECT | GLOBIGNORE | CDPATH | GITHUB_ACTIONS)
+			printf 'dilu-env: skipping secret %s: reserved name\n' "$name" >&2
+			continue
+			;;
+		esac
+		# Upper-case only, so a secret can never overwrite this script's lower-case variables.
+		if [[ ! $name =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+			printf 'dilu-env: skipping secret %s: name is not upper-case\n' "$name" >&2
+			continue
+		fi
+		printf 'export %s=%q\n' "$name" "${!name}"
+		names+=("$name")
+	done
+	printf 'export DILU_NAMES=%q\n' "${names[*]}"
 	exit 0
 fi
 
@@ -62,34 +77,12 @@ fi
 if [[ ${1:-} == -- ]]; then shift; fi
 (($#)) || die "no command given"
 [[ -n ${BWS_ACCESS_TOKEN:-} ]] || die "BWS_ACCESS_TOKEN is not set"
-read -r -d '' -a pairs <<<"${DILU_SECRETS:-}" || true
-((${#pairs[@]})) || die "DILU_SECRETS is empty; declare NAME=SECRET_ID pairs"
-map=() names=()
-declare -A seen=()
-for pair in "${pairs[@]}"; do
-	name=${pair%%=*} id=${pair#*=}
-	id=${id,,}
-	# Upper-case only, so a declared name can never overwrite this script's lower-case variables.
-	[[ $pair == *=* && $name =~ ^[A-Z][A-Z0-9_]*$ ]] || die "invalid entry in DILU_SECRETS: '$name' is not an upper-case variable name"
-	case $name in
-	BWS_* | DILU_* | BASH_* | LD_* | IFS | PATH | HOME | ENV | SHELLOPTS | BASHOPTS | UID | EUID | PPID | GROUPS)
-		die "variable name '$name' is reserved (BWS_*, DILU_*, BASH_*, LD_*, or a shell variable)" ;;
-	esac
-	[[ -z ${seen[$name]:-} ]] || die "variable name '$name' is declared twice"
-	seen[$name]=1
-	[[ $id =~ $uuid_re ]] || die "secret ID for '$name' is not a UUID"
-	map+=("$name=$id") names+=("$name")
-done
 
 # bws must exit before COMMAND starts: /proc/<pid>/environ keeps the environment a process was
-# started with, so a live ancestor holding the token or undeclared secrets would expose them.
+# started with, so a live ancestor holding the token would expose it.
 unset BASH_ENV ENV
-exports=$(DILU_MAP="${map[*]}" /usr/local/bin/bws run --uuids-as-keynames --shell "$0" -- --dilu-dump) || exit
-unset BWS_ACCESS_TOKEN DILU_SECRETS "${names[@]}"
+exports=$(/usr/local/bin/bws run --no-inherit-env --shell "$0" -- --dilu-dump) || exit
+unset BWS_ACCESS_TOKEN
 eval "$exports"
-for name in "${names[@]}"; do
-	[[ -n ${!name+x} ]] || die "secret for '$name' was not returned by Bitwarden" 65
-done
-export DILU_NAMES="${names[*]}"
 # exec replaces /proc/self/environ, so COMMAND's ancestors no longer show the token.
 exec "$0" --dilu-run "$@"

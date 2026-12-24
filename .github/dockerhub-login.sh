@@ -2,7 +2,6 @@
 # Usage: dockerhub-login.sh IMAGE
 # Logs in to Docker Hub as the REPO namespace with the access token in the Bitwarden secret keyed
 # DOCKERHUB_TOKEN (or DOCKER_HUB_KEY), read by the bws inside IMAGE, so GitHub stores only BWS_ACCESS_TOKEN.
-# Writes smoke_id (the DOCKER_HUB_KEY secret ID) to GITHUB_OUTPUT for the smoke job.
 set -euo pipefail
 : "${BWS_ACCESS_TOKEN:?BWS_ACCESS_TOKEN is not set}"
 : "${REPO:?REPO is not set}"
@@ -37,7 +36,6 @@ user=${REPO#docker.io/} user=${user%%/*}
 for key in DOCKERHUB_TOKEN DOCKER_HUB_KEY; do
 	token=$(LC_ALL=C credential "$key")
 	if printf '%s' "$token" | docker login docker.io -u "$user" --password-stdin; then
-		echo "smoke_id=$(field DOCKER_HUB_KEY id)" >>"$GITHUB_OUTPUT"
 		exit 0
 	fi
 	echo "docker login as $user with $key failed" >&2
