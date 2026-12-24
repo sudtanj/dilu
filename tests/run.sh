@@ -176,6 +176,105 @@ if [[ $code == 0 && $out == "export DILU_NAMES=''" ]]; then pass "dump mode with
 run_env "A=$(printf 'l1\nl2\r')" -- -c --dilu-dump
 if [[ $code == 0 && $out == *'export A=$'* && $out != *$'\nl2'* ]]; then pass "dump mode quotes newline and CR so one line holds one export"; else fail "dump mode quotes newline and CR so one line holds one export ($code: $out)"; fi
 
+# --- DILU_KEYS: load only the listed secrets ---
+three=(BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS=A=aaaa1111 B=bbbb2222 C=cccc3333")
+show='echo "A=${A+set} B=${B+set} C=${C+set} keys=${DILU_KEYS-unset}"'
+
+for k in unset empty; do
+	if [[ $k == unset ]]; then sel=(); else sel=(DILU_KEYS=); fi
+	run_env "${three[@]}" "${sel[@]}" -- bash -c "$show"
+	if [[ $code == 0 && $out == 'A=set B=set C=set keys=unset' ]]; then pass "DILU_KEYS $k: every secret loaded"; else fail "DILU_KEYS $k: every secret loaded ($code: $out)"; fi
+done
+
+# Only separators: an error, so a typo never widens the selection to every secret.
+for k in ',' ' ' ' , ' $'\n' $',\t,'; do
+	run_env "${three[@]}" FAKE_BWS_FAIL=1 "DILU_KEYS=$k" -- bash -c "$show"
+	if [[ $code == 64 && $out == *"DILU_KEYS lists no keys"* && $out != *keys=* && $out != *"failed to authenticate"* ]]; then pass "DILU_KEYS ${k@Q} (separators only): exits 64, command not run, bws not called"; else fail "DILU_KEYS ${k@Q} (separators only): exits 64, command not run, bws not called ($code: $out)"; fi
+done
+
+# Newlines, tabs and CRs separate keys like spaces.
+for k in $'\nA\nB' $'A\tB' $'A\r\nB\n' $'\n\n A ,\tB\n'; do
+	run_env "${three[@]}" "DILU_KEYS=$k" -- bash -c "$show"
+	if [[ $code == 0 && $out == 'A=set B=set C= keys=unset' ]]; then pass "DILU_KEYS ${k@Q}: loads exactly A and B"; else fail "DILU_KEYS ${k@Q}: loads exactly A and B ($code: $out)"; fi
+done
+
+run_env "${three[@]}" FAKE_BWS_FAIL=1 $'DILU_KEYS=A\n$(echo injected)' -- bash -c 'echo ran'
+if [[ $code == 64 && $out != *ran* && $out == *"DILU_KEYS: invalid key"* && $out != *"failed to authenticate"* ]]; then pass "DILU_KEYS: an invalid key on a later line is still rejected"; else fail "DILU_KEYS: an invalid key on a later line is still rejected ($code: $out)"; fi
+
+for pair in 'A,C|A=set B= C=set' 'B  C|A= B=set C=set' 'A|A=set B= C=' 'C,B,A|A=set B=set C=set' ' A , C ,|A=set B= C=set' ',B,,C|A= B=set C=set' 'A A|A=set B= C='; do
+	list=${pair%%|*}
+	want=${pair#*|}
+	run_env "${three[@]}" "DILU_KEYS=$list" -- bash -c "$show"
+	if [[ $code == 0 && $out == "$want keys=unset" ]]; then pass "DILU_KEYS '$list': only those keys exported"; else fail "DILU_KEYS '$list': only those keys exported ($code: $out)"; fi
+done
+
+# Only loaded values are masked: B's value is not a secret of this run, so it prints as is.
+run_env "${three[@]}" DILU_KEYS=A,C -- bash -c 'echo aaaa1111 bbbb2222 cccc3333 >&2; echo aaaa1111 bbbb2222 cccc3333'
+if [[ $code == 0 && $out == $'*** bbbb2222 ***\n*** bbbb2222 ***' ]]; then pass "DILU_KEYS: only the loaded values are masked"; else fail "DILU_KEYS: only the loaded values are masked ($code: $out)"; fi
+
+run_env "${three[@]}" DILU_KEYS=B -- bash -c 'echo "names=${DILU_NAMES-unset} keys=${DILU_KEYS-unset}"'
+if [[ $code == 0 && $out == 'names=unset keys=unset' ]]; then pass "DILU_KEYS and DILU_NAMES never reach the command"; else fail "DILU_KEYS and DILU_NAMES never reach the command ($code: $out)"; fi
+
+# A listed key that no secret has: exit 65 and the command never runs.
+for list in Z A,Z Z,A 'A  Z  C'; do
+	run_env "${three[@]}" "DILU_KEYS=$list" -- bash -c 'echo ran'
+	if [[ $code == 65 && $out != *ran* && $out == *"secret Z not found"* ]]; then pass "DILU_KEYS '$list': missing key exits 65, command not run"; else fail "DILU_KEYS '$list': missing key exits 65, command not run ($code: $out)"; fi
+done
+
+run_env BWS_ACCESS_TOKEN=tok DILU_KEYS=A -- bash -c 'echo ran'
+if [[ $code == 65 && $out != *ran* && $out == *"secret A not found"* ]]; then pass "DILU_KEYS with no secrets at all: exits 65, command not run"; else fail "DILU_KEYS with no secrets at all: exits 65, command not run ($code: $out)"; fi
+
+# A listed reserved name is an error, not a warning.
+for n in PATH HOME IFS BWS_X BWS_ACCESS_TOKEN DILU_X DILU_NAMES BASH_ENV LD_PRELOAD LD_LIBRARY_PATH TMOUT RANDOM; do
+	run_env BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS=$n=4242424 OK=good-value" "DILU_KEYS=OK,$n" -- bash -c 'echo ran'
+	if [[ $code == 65 && $out != *ran* && $out == *"secret $n: reserved name"* ]]; then pass "DILU_KEYS reserved '$n': exits 65, command not run"; else fail "DILU_KEYS reserved '$n': exits 65, command not run ($code: $out)"; fi
+done
+
+# Invalid keys are rejected before bws is called: FAKE_BWS_FAIL would otherwise give exit 1 and its message.
+for list in a 'A;x' '$(x)' 'A,b' 'A;' '1A' 'A-B' 'A.B' '*' 'A*' '`x`' 'A|B' 'A&B' "A'" 'A"' 'A/B' '=' '[A]' 'A,$(touch /x)'; do
+	run_env "${three[@]}" FAKE_BWS_FAIL=1 "DILU_KEYS=$list" -- bash -c 'echo ran'
+	if [[ $code == 64 && $out != *ran* && $out == *"DILU_KEYS: invalid key"* && $out != *"failed to authenticate"* ]]; then pass "DILU_KEYS '$list': invalid key exits 64, bws not called"; else fail "DILU_KEYS '$list': invalid key exits 64, bws not called ($code: $out)"; fi
+done
+
+run_env "${three[@]}" 'DILU_KEYS=A;echo injected' -- bash -c 'echo ran'
+if [[ $code == 64 && $out != *ran* && $out != *injected$'\n'* && $out == *"invalid key A;echo"* ]]; then pass "DILU_KEYS: shell syntax in a key is reported, not run"; else fail "DILU_KEYS: shell syntax in a key is reported, not run ($code: $out)"; fi
+
+# Valid DILU_KEYS but no token: token check still comes first and bws is not called.
+run_env DILU_KEYS=A FAKE_BWS_SECRETS=A=aaaa1111 -- bash -c 'echo ran'
+if [[ $code == 64 && $out != *ran* && $out == *BWS_ACCESS_TOKEN* ]]; then pass "DILU_KEYS with no token fails closed"; else fail "DILU_KEYS with no token fails closed ($code: $out)"; fi
+
+# Dump mode called directly with keys.
+run_env "A=a value" B=x C=y -- -c "--dilu-dump A"
+if [[ $code == 0 && $out == $'export A=a\\ value\nexport DILU_NAMES=A' ]]; then pass "dump mode with a key prints only that key and DILU_NAMES"; else fail "dump mode with a key prints only that key and DILU_NAMES ($code: $out)"; fi
+
+run_env "A=a value" B=x C=y -- -c "--dilu-dump C A"
+if [[ $code == 0 && $out == $'export C=y\nexport A=a\\ value\nexport DILU_NAMES=C\\ A' ]]; then pass "dump mode with two keys prints them in the order given"; else fail "dump mode with two keys prints them in the order given ($code: $out)"; fi
+
+run_env "A=a value" B=x -- -c "--dilu-dump "
+if [[ $code == 0 && $out == $'export A=a\\ value\nexport B=x\nexport DILU_NAMES=A\\ B' ]]; then pass "dump mode with a trailing space and no keys dumps everything"; else fail "dump mode with a trailing space and no keys dumps everything ($code: $out)"; fi
+
+run_env "A=a value" B=x -- -c --dilu-dump
+if [[ $code == 0 && $out == $'export A=a\\ value\nexport B=x\nexport DILU_NAMES=A\\ B' ]]; then pass "dump mode without keys is unchanged"; else fail "dump mode without keys is unchanged ($code: $out)"; fi
+
+run_env A=x -- -c "--dilu-dump A Z"
+if [[ $code == 65 && $out == *"secret Z not found"* ]]; then pass "dump mode: a missing listed key exits 65"; else fail "dump mode: a missing listed key exits 65 ($code: $out)"; fi
+
+run_env A=x lower=y -- -c "--dilu-dump lower"
+if [[ $code == 65 && $out == *"invalid key lower"* ]]; then pass "dump mode: a listed lower-case key exits 65"; else fail "dump mode: a listed lower-case key exits 65 ($code: $out)"; fi
+
+# A listed name that is not a plain key must be rejected before any [[ -v ]] arithmetic runs it.
+for n in 'a[$(echo PWNED >&2)]' 'A[$(echo PWNED >&2)]' 'A;x' '$(echo PWNED >&2)'; do
+	run_env A=x -- -c "--dilu-dump $n"
+	if [[ $code == 65 && $out == *"invalid key"* && $out != *$'PWNED\n'* && $out != PWNED* && $out != *export* ]]; then pass "dump mode: invalid key '$n' exits 65 and runs nothing"; else fail "dump mode: invalid key '$n' exits 65 and runs nothing ($code: $out)"; fi
+done
+
+run_env A=x LD_PRELOAD=/x -- -c "--dilu-dump LD_PRELOAD"
+if [[ $code == 65 && $out == *"secret LD_PRELOAD: reserved name"* && $out != *export* ]]; then pass "dump mode: a listed reserved key exits 65 with no export"; else fail "dump mode: a listed reserved key exits 65 with no export ($code: $out)"; fi
+
+# A name that is not a variable (a non-exported shell variable) counts as missing.
+run_env A=x -- -c "--dilu-dump PATH_NOT_SET"
+if [[ $code == 65 && $out == *"secret PATH_NOT_SET not found"* ]]; then pass "dump mode: an unset listed key exits 65"; else fail "dump mode: an unset listed key exits 65 ($code: $out)"; fi
+
 # --- Masking ---
 # shellcheck disable=SC2016
 run_env "${base[@]}" -- bash -c "echo out:$SECRET1; echo err:$SECRET2 >&2"

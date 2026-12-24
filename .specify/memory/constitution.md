@@ -80,8 +80,9 @@ Rationale: people trust this image with their credentials; that trust needs proo
 
 - v1 supports Bitwarden Secrets Manager through the `bws` CLI, authenticated with a
   machine-account access token in `BWS_ACCESS_TOKEN`.
-- `dilu-env` MUST export every secret the machine account can read, under its Bitwarden key.
-  Pipelines scope what they receive through the machine account's project access.
+- `dilu-env` MUST export every secret the machine account can read, under its Bitwarden key,
+  unless `DILU_KEYS` lists keys; then it MUST export only those and fail closed if one is
+  missing or reserved. Machine-account project access remains the security boundary.
 - Keys MUST be upper-case variable names. `dilu-env` MUST skip keys that use the `BWS_`, `DILU_`,
   `BASH_` or `LD_` prefixes or shadow shell variables such as `PATH`, `HOME` and `IFS`.
 - `bws` MUST exit before the wrapped command starts, so no ancestor of that command holds the

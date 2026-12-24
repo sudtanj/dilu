@@ -30,6 +30,16 @@ the `BWS_`, `DILU_`, `BASH_` and `LD_` prefixes, and variables bash itself uses,
 `IFS`, `UID`, `RANDOM` and `TMOUT`. It ignores a secret keyed `PATH`. Two secrets with the same key
 make `bws` fail. A secret replaces a job variable with the same name, such as `GITHUB_TOKEN`.
 
+To load only some secrets, list their keys in `DILU_KEYS`, separated by spaces or commas:
+
+```bash
+DILU_KEYS="DB_PASSWORD,API_KEY" dilu-env -- ./deploy.sh
+```
+
+Each listed key must name a secret the machine account can read. `dilu-env` stops if a key is
+missing or reserved (exit 65) or is not upper-case (exit 64). An empty `DILU_KEYS` loads every
+secret; one holding only spaces or commas is an error (exit 64). Your command never sees `DILU_KEYS`.
+
 It exits before running your command when the token is missing (exit 64) or Bitwarden returns an
 error. Otherwise it exits with your command's exit code.
 
@@ -76,8 +86,8 @@ Store `BWS_ACCESS_TOKEN` as a masked CI/CD variable.
 - Variables that steer `bws`, such as `BWS_SERVER_URL`, pass through. An earlier step that can
   write `GITHUB_ENV` can point them at another server; keep untrusted steps out of jobs that
   load secrets.
-- Every step that runs through `dilu-env` gets every secret the machine account can read. Give
-  each pipeline its own machine account, scoped to the projects it needs.
+- `DILU_KEYS` limits what your command receives, but `bws` still fetches every secret the machine
+  account can read. Give each pipeline its own machine account, scoped to the projects it needs.
 - A failed Bitwarden call is not retried, because the retry would re-run your command. Retry the
   CI job instead.
 
@@ -95,7 +105,8 @@ Trivy, and on pushes to `main` or `v*.*.*` tags pushes to Docker Hub and runs a 
 the pushed image. The only GitHub secret it needs is `BWS_ACCESS_TOKEN`, a machine-account token.
 `.github/dockerhub-login.sh` runs the built image's `bws` and looks up two Bitwarden secrets by key:
 
-- `DOCKERHUB_TOKEN`: a Docker Hub access token with push rights for the `sudtanj` account.
-- `DOCKER_HUB_KEY`: a second access token, tried if the first fails. The smoke job also loads it.
+- `DOCKERHUB_TOKEN`: a Docker Hub access token with push rights for the `sudtanj` account. The
+  smoke job loads it alone through `DILU_KEYS`.
+- `DOCKER_HUB_KEY`: a second access token, tried if the first fails.
 
 The machine account must see exactly one secret with each key.

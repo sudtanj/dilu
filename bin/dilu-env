@@ -1,7 +1,8 @@
 #!/usr/bin/bash -p
 # Usage: dilu-env [--] COMMAND [ARG...]
-# Loads every Bitwarden Secrets Manager secret the machine account in BWS_ACCESS_TOKEN can read
-# into COMMAND's environment, named by its key, and masks their values in its output.
+# Loads Bitwarden Secrets Manager secrets into COMMAND's environment, named by key, and masks their
+# values in its output: the keys listed in DILU_KEYS (space- or comma-separated), or every secret
+# the machine account in BWS_ACCESS_TOKEN can read when DILU_KEYS is empty.
 # -p: ignore BASH_ENV, SHELLOPTS and exported functions that an earlier CI step may have planted.
 set -euo pipefail
 
@@ -17,27 +18,45 @@ mask_stream() {
 	done
 }
 
-# Dump mode: bws runs `dilu-env -c --dilu-dump` as its --shell with --no-inherit-env, so the
-# environment holds only PATH, bash's own variables and the secrets. Print the secrets for eval.
-if [[ ${1:-} == -c && ${2:-} == --dilu-dump ]]; then
+# Dump mode: bws runs `dilu-env -c "--dilu-dump [KEY...]"` as its --shell with --no-inherit-env,
+# so the environment holds only PATH, bash's own variables and the secrets. Print the secrets for
+# eval: the listed keys, each of which must exist, or every secret when none are listed.
+if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; then
+	read -r -a want <<<"${2#--dilu-dump}"
 	all=() names=()
-	for p in {A..Z} {a..z} _; do
-		eval "all+=(\"\${!$p@}\")"
-	done
+	if ((${#want[@]})); then
+		all=("${want[@]}")
+	else
+		for p in {A..Z} {a..z} _; do
+			eval "all+=(\"\${!$p@}\")"
+		done
+	fi
+	skip() {
+		if ((${#want[@]})); then die "secret $1: $2" 65; fi
+		printf 'dilu-env: skipping secret %s: %s\n' "$1" "$2" >&2
+	}
 	for name in "${all[@]}"; do
-		[[ -v $name && ${!name@a} == *x* ]] || continue
+		# Check before -v: an array subscript in a name would run arithmetic expansion.
+		if ((${#want[@]})) && [[ ! $name =~ ^[A-Z][A-Z0-9_]*$ ]]; then die "invalid key $name" 65; fi
+		if [[ ! -v $name || ${!name@a} != *x* ]]; then
+			if ((${#want[@]})); then die "secret $name not found" 65; fi
+			continue
+		fi
 		case $name in
-		PATH | PWD | OLDPWD | SHLVL | _) continue ;;
+		PATH | PWD | OLDPWD | SHLVL | _)
+			if ((${#want[@]})); then skip "$name" "reserved name"; fi
+			continue
+			;;
 		BWS_* | DILU_* | BASH_* | LD_* | IFS | HOME | ENV | SHELLOPTS | BASHOPTS | UID | EUID | PPID | GROUPS | \
 			BASHPID | RANDOM | SRANDOM | SECONDS | LINENO | EPOCHSECONDS | EPOCHREALTIME | HISTCMD | \
 			OPTIND | OPTARG | OPTERR | FUNCNAME | TMOUT | PS4 | POSIXLY_CORRECT | GLOBIGNORE | CDPATH | GITHUB_ACTIONS)
-			printf 'dilu-env: skipping secret %s: reserved name\n' "$name" >&2
+			skip "$name" "reserved name"
 			continue
 			;;
 		esac
 		# Upper-case only, so a secret can never overwrite this script's lower-case variables.
 		if [[ ! $name =~ ^[A-Z][A-Z0-9_]*$ ]]; then
-			printf 'dilu-env: skipping secret %s: name is not upper-case\n' "$name" >&2
+			skip "$name" "name is not upper-case"
 			continue
 		fi
 		printf 'export %s=%q\n' "$name" "${!name}"
@@ -77,11 +96,19 @@ fi
 if [[ ${1:-} == -- ]]; then shift; fi
 (($#)) || die "no command given"
 [[ -n ${BWS_ACCESS_TOKEN:-} ]] || die "BWS_ACCESS_TOKEN is not set"
+list=${DILU_KEYS:-}
+unset DILU_KEYS
+# Flatten newlines too: read stops at the first one, and a YAML block scalar has several.
+read -r -a keys <<<"${list//[$',\t\r\n']/ }"
+[[ -z $list || ${#keys[@]} -gt 0 ]] || die "DILU_KEYS lists no keys"
+for k in "${keys[@]}"; do
+	[[ $k =~ ^[A-Z][A-Z0-9_]*$ ]] || die "DILU_KEYS: invalid key $k"
+done
 
 # bws must exit before COMMAND starts: /proc/<pid>/environ keeps the environment a process was
 # started with, so a live ancestor holding the token would expose it.
 unset BASH_ENV ENV
-exports=$(/usr/local/bin/bws run --no-inherit-env --shell "$0" -- --dilu-dump) || exit
+exports=$(/usr/local/bin/bws run --no-inherit-env --shell "$0" -- "--dilu-dump ${keys[*]}") || exit
 unset BWS_ACCESS_TOKEN
 eval "$exports"
 # exec replaces /proc/self/environ, so COMMAND's ancestors no longer show the token.
