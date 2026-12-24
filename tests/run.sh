@@ -1,5 +1,7 @@
 #!/usr/bin/bash
 # Runs inside the built image: `make test`. Uses only bash builtins and the image's own binaries.
+# Test commands are single-quoted on purpose so the wrapped bash expands them, not this one.
+# shellcheck disable=SC2016,SC1003
 set -uo pipefail
 
 here=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
@@ -33,7 +35,7 @@ clean_env() {
 			name=${name%%=*}
 			[[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && unset "$name" 2>/dev/null
 		done < <(export -p)
-		while [[ $1 == *=* ]]; do export "$1"; shift; done
+		while [[ $1 == *=* ]]; do export "${1?}"; shift; done
 		exec "$@"
 	)
 }
@@ -77,7 +79,7 @@ if [[ $code == 0 && $out == set ]]; then pass "upper-case secret ID accepted"; e
 
 # shellcheck disable=SC2016
 run_env "${base[@]}" "DILU_SECRETS=A=$ID1" -- bash -c 'for v in "${!_@}" "${!BWS_@}" "${!DILU_@}"; do [[ $v =~ ^_[0-9a-f]{8}_ || $v == BWS_* || $v == DILU_* ]] && echo "leak:$v"; done; echo done'
-if [[ $code == 0 && $out == done ]]; then pass "token, map and undeclared secrets removed"; else fail "token, map and undeclared secrets removed ($code: $out)"; fi
+if [[ $code == 0 && $out == "done" ]]; then pass "token, map and undeclared secrets removed"; else fail "token, map and undeclared secrets removed ($code: $out)"; fi
 
 run_env "${base[@]}" "DILU_SECRETS=A=$ID1 B=$ID2" -- bash -c "echo out:$SECRET1; echo err:$SECRET2 >&2"
 if [[ $code == 0 && $out != *"$SECRET1"* && $out != *"$SECRET2"* && $out == *'out:***'* && $out == *'err:***'* ]]; then pass "stdout and stderr masked"; else fail "stdout and stderr masked ($code: $out)"; fi
