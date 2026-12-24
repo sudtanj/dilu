@@ -130,7 +130,7 @@ run_env BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS=LD_PRELOAD=evil-value OK=good-val
 if [[ $code == 0 && $out == *'evil-value ***' ]]; then pass "skipped secret is not in the mask list"; else fail "skipped secret is not in the mask list ($code: $out)"; fi
 
 # A TMOUT secret must not make bash time out and truncate the command's output.
-run_env BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS=TMOUT=1 OK=good-value" -- bash -c 'echo before; sleep 2; echo after'
+run_env BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS=TMOUT=1 OK=good-value" -- bash -c 'echo before; s=$SECONDS; while ((SECONDS - s < 3)); do :; done; echo after'
 if [[ $code == 0 && $out == *$'before\nafter' && $out == *"skipping secret TMOUT: reserved name"* ]]; then pass "TMOUT secret does not truncate a slow command's output"; else fail "TMOUT secret does not truncate a slow command's output ($code: $out)"; fi
 
 # Readonly shell variables: the secret is ignored, the run is not aborted.
