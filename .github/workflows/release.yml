@@ -135,14 +135,30 @@ jobs:
           [[ -z ${DILU_KEYS:-} ]] || { echo "DILU_KEYS leaked into the step"; exit 1; }
           [[ -z ${BWS_ACCESS_TOKEN:-} ]] || { echo "BWS_ACCESS_TOKEN leaked into the step"; exit 1; }
           # No process in the container may still carry the token in its startup environment.
-          for f in /proc/[0-9]*/environ; do
+          # Only processes of this job's user (1001) are readable, so this covers nothing else.
+          # The pattern is split so this script's own text never matches it.
+          for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do
             mapfile -d '' vars < "$f" 2>/dev/null || continue
             for v in "${vars[@]}"; do
               [[ $v != BWS_ACCESS_TOKEN=* ]] || { echo "token visible in $f"; exit 1; }
+              [[ $v != *DILU_LOKI_* && $v != *glc"_"* ]] || { echo "Loki config visible in $f"; exit 1; }
             done
           done
+          [[ ! -e /proc/self/fd/8 ]] || { echo "fd 8 leaked into the step"; exit 1; }
           echo "loaded value (should print ***): $DOCKERHUB_TOKEN"
           echo "bash $BASH_VERSION, uid $EUID"
+          echo "dilu smoke $GITHUB_SHA"
+          printf 'invalid byte: \xff\n'
+
+      - name: Assert logs were shipped
+        shell: bash --noprofile --norc -euo pipefail {0}
+        env:
+          BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+          DILU_KEYS: DOCKERHUB_TOKEN
+        run: |
+          if ! out=$(dilu-env bash --noprofile --norc -c 'echo "dilu smoke $GITHUB_SHA"' 2>&1); then printf '%s\n' "$out"; exit 1; fi
+          printf '%s\n' "$out"
+          [[ $out == *"dilu-env: command exited with status 0"* ]] || { echo "::error::no shipped final status line; are the DILU_LOKI_* keys in Bitwarden?"; exit 1; }
 
   # Version tags point at the digest the smoke job just tested.
   tag:

@@ -59,7 +59,8 @@ Rationale: a pipeline image holds deploy keys and tokens. One leaked log line ca
   never a value.
 - `dilu-env` MUST NOT retry by re-running the wrapped command, since that command may have side
   effects. Pipeline-level retries are the user's choice.
-- The wrapped command's exit code MUST pass through unchanged.
+- The wrapped command's exit code MUST pass through unchanged, except that `dilu-env` MUST exit 69
+  when the command exited 0 and shipping its output to Loki failed.
 
 Rationale: a deploy step that runs with half its credentials does more damage than one that
 never starts.
@@ -69,7 +70,8 @@ never starts.
 - Every feature task MUST list the exact commands that verify it: unit tests, integration tests
   and linters as they apply.
 - Verification commands MUST be deterministic: same code, same result, no reliance on network
-  timing or wall-clock luck. Unit tests MUST use a fake `bws` instead of the network.
+  timing or wall-clock luck. Unit tests MUST use a fake `bws` and a fake `curl` instead of
+  the network.
 - A task is complete only when its verification commands pass in CI. "Works on my machine" and
   manual inspection do not count.
 - Bug fixes MUST add a test that fails before the fix and passes after it.
@@ -84,7 +86,10 @@ Rationale: people trust this image with their credentials; that trust needs proo
   unless `DILU_KEYS` lists keys; then it MUST export only those and fail closed if one is
   missing or reserved. Machine-account project access remains the security boundary.
 - Keys MUST be upper-case variable names. `dilu-env` MUST skip keys that use the `BWS_`, `DILU_`,
-  `BASH_` or `LD_` prefixes or shadow shell variables such as `PATH`, `HOME` and `IFS`.
+  `BASH_` or `LD_` prefixes or shadow shell variables such as `PATH`, `HOME` and `IFS`. The
+  exception is `DILU_LOKI_URL`, `DILU_LOKI_USER` and `DILU_LOKI_TOKEN`: `dilu-env` MUST always load
+  them when present, MUST NOT export them to the wrapped command, and MUST keep them out of every
+  process environment and argument list.
 - `bws` MUST exit before the wrapped command starts, so no ancestor of that command holds the
   token in its process environment.
 - The Bitwarden password manager vault (`bw`, usernames and passwords) is deferred to a later
@@ -100,17 +105,21 @@ Rationale: one place for credentials, and each step sees only the values it name
   tools stay in the build stage.
 - The final stage MUST contain only: the distroless base, one static bash (with `sh` linking to
   it), `bws`, `dilu-env`, the `tail` keepalive shim that GitHub container jobs call, and a
-  busybox `tar` built with only the tar applet, which `actions/checkout` needs when git is absent.
+  busybox `tar` built with only the tar applet, which `actions/checkout` needs when git is absent,
+  and a static curl built with only HTTP and HTTPS, at `/usr/local/libexec/dilu/curl`, off `PATH`,
+  used only by `dilu-env`.
 - Dilu MUST build bash from pinned upstream source and patches, checksum-verified, statically
   linked, stripped, with no readline, no history, no programmable completion, no network
   redirections (`/dev/tcp`, `/dev/udp`) and no loadable builtins.
-- No final image may contain a package manager, `curl`/`wget`, `sudo`, or setuid binaries.
+- No final image may contain a package manager, `wget`, `curl` anywhere but
+  `/usr/local/libexec/dilu/curl`, `sudo`, or setuid binaries.
 - Every download in the build stage MUST be pinned by version and verified by SHA-256.
 - Project tooling MUST be bash scripts or Makefile targets and MUST pass `shellcheck` in CI.
 - CI MUST scan the image for known vulnerabilities; a fixable critical finding blocks release.
 
 Rationale: distroless leaves an attacker who escapes a step with almost nothing to work with.
-Steps still need a shell, so Dilu adds exactly one and nothing around it.
+Steps still need a shell, so Dilu adds exactly one and nothing around it. Keeping curl off `PATH`
+guards against accidental use only: a command that knows the path can run it.
 
 ### IX. Release Pipeline (GitHub Actions to Docker Hub)
 
@@ -137,7 +146,8 @@ the Docker Hub token rotates in Bitwarden, not in GitHub.
 ## Scope & Non-Goals (v1)
 
 In scope for v1: the `sudtanj/dilu-runner` image (linux/amd64) with static bash, `bws` and
-`dilu-env`; the release workflow; usage docs for GitHub Actions and GitLab CI.
+`dilu-env`; shipping each step's masked output to Grafana Cloud Loki with a static curl; the release
+workflow; usage docs for GitHub Actions and GitLab CI.
 
 Out of scope for v1:
 
@@ -173,4 +183,4 @@ A spec that needs any of these MUST first amend this section.
 - Reviewers MUST check each pull request against these principles. Unjustified complexity or a
   principle violation without a Complexity Tracking entry blocks merge.
 
-**Version**: 2.0.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-24
+**Version**: 2.1.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-25
