@@ -1,0 +1,14 @@
+#!/usr/bin/bash -p
+# Runs the installed dilu-env with its per-stream shipping cap lowered from 32 MiB to 256 KiB, so the cap
+# test needs a few hundred KiB of output instead of 32 MiB. dilu-env re-executes itself ($0) for run
+# mode and for bws's dump mode; $0 here is this wrapper, so every stage runs the lowered copy.
+# The image has no chmod or cp, so the copy lives only in memory and is passed to `bash -c`.
+set -euo pipefail
+src=$(command -v dilu-env)
+IFS= read -r -d '' script <"$src" || true
+capped=${script/ship_cap=33554432/ship_cap=262144}
+if [[ $capped == "$script" ]]; then
+	printf 'dilu-env-cap: ship_cap=33554432 not found in %s\n' "$src" >&2
+	exit 98
+fi
+exec bash -p -c "$capped" "$0" "$@"

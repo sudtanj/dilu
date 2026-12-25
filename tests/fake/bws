@@ -13,6 +13,9 @@ if [[ -n ${FAKE_BWS_FAIL:-} ]]; then
 	printf 'Error: failed to authenticate\n' >&2
 	exit 1
 fi
+# FAKE_BWS_SECRETS_FILE: read the same pair list from this file instead, so the values never sit in the
+# environment that dilu-env passes on to the command (tests that scan /proc for a token need that).
+if [[ -n ${FAKE_BWS_SECRETS_FILE:-} ]]; then IFS= read -r -d '' FAKE_BWS_SECRETS <"$FAKE_BWS_SECRETS_FILE" || true; fi
 read -r -a secrets <<<"${FAKE_BWS_SECRETS:-}"
 escapes=${FAKE_BWS_ESCAPES:-}
 declare -A seen=()
