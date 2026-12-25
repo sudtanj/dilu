@@ -52,6 +52,36 @@ RUN set -eu; \
     install -D -m 0755 busybox /out/usr/bin/tar; \
     /out/usr/bin/tar --help 2>&1 | head -1
 
+ARG CURL_VERSION=8.24.0
+ARG OPENSSL_APK_VERSION=3.5.10-r0
+
+COPY image/curl.sha256 .
+RUN set -eu; \
+    apk add --no-cache "openssl-dev=${OPENSSL_APK_VERSION}" "openssl-libs-static=${OPENSSL_APK_VERSION}"; \
+    wget -q "https://curl.se/download/curl-${CURL_VERSION}.tar.gz"; \
+    sha256sum -c curl.sha256
+
+# HTTPS-only static curl for dilu-env, off PATH. The gates fail the build on an extra protocol or a
+# dynamic binary.
+RUN set -eu; \
+    tar xzf "curl-${CURL_VERSION}.tar.gz"; \
+    cd "curl-${CURL_VERSION}"; \
+    ./configure --disable-shared --enable-static --disable-dependency-tracking --with-openssl \
+        --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt \
+        --disable-ftp --disable-file --disable-ldap --disable-ldaps --disable-rtsp --disable-dict \
+        --disable-telnet --disable-tftp --disable-pop3 --disable-imap --disable-smtp \
+        --disable-gopher --disable-mqtt --disable-ipfs --disable-websockets --disable-manual --disable-docs \
+        --disable-libcurl-option --disable-cookies --disable-hsts --disable-alt-svc --disable-netrc \
+        --without-zlib --without-brotli --without-zstd --without-libpsl --without-nghttp2 \
+        --without-libidn2 --without-libssh2 --without-ngtcp2 --without-nghttp3 \
+        CFLAGS=-Os; \
+    make -j"$(nproc)" LDFLAGS=-all-static; \
+    strip src/curl; \
+    ./src/curl -V; \
+    [ "$(./src/curl -V | sed -n 's/^Protocols: //p')" = "http https" ]; \
+    if readelf -lW src/curl | grep -q INTERP; then echo "curl is dynamic" >&2; exit 1; fi; \
+    install -D -m 0755 src/curl /out/usr/local/libexec/dilu/curl
+
 COPY --chmod=0755 bin/dilu-env /out/usr/local/bin/dilu-env
 COPY --chmod=0755 bin/tail /out/usr/bin/tail
 

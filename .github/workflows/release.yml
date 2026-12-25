@@ -44,10 +44,30 @@ jobs:
           cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}
 
       - name: Test
-        run: make test IMAGE=dilu-runner:ci
+        run: |
+          # The container user is not the runner user, so the bodies directory must be world-writable.
+          mkdir -m 0777 "$RUNNER_TEMP/bodies"
+          make test IMAGE=dilu-runner:ci BODIES_DIR="$RUNNER_TEMP/bodies"
+
+      - name: Recorded Loki bodies are valid JSON
+        run: |
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/bodies/*.body)
+          ((${#files[@]})) || { echo "::error::no recorded bodies; was /bodies mounted?"; exit 1; }
+          for f in "${files[@]}"; do
+            [[ -s $f ]] || continue
+            jq -e . "$f" >/dev/null || { echo "::error::invalid JSON in $f"; exit 1; }
+          done
+          echo "checked ${#files[@]} bodies"
 
       - name: Size budget
         run: make check-size IMAGE=dilu-runner:ci
+
+      - name: Static curl
+        run: make check-curl IMAGE=dilu-runner:ci
+
+      - name: TLS through the image's curl
+        run: make check-tls IMAGE=dilu-runner:ci
 
       - name: Vulnerability scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
