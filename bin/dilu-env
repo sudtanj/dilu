@@ -104,8 +104,8 @@ loki_push() {
 	for try in 1 2; do
 		out=$(
 			set +e
-			printf '%s' "$1" | http_proxy= https_proxy= HTTPS_PROXY= ALL_PROXY= all_proxy= NO_PROXY= no_proxy= \
-				CURL_HOME= XDG_CONFIG_HOME= SSLKEYLOGFILE= CURL_CA_BUNDLE= SSL_CERT_FILE= SSL_CERT_DIR= \
+			printf '%s' "$1" | http_proxy='' https_proxy='' HTTPS_PROXY='' ALL_PROXY='' all_proxy='' NO_PROXY='' no_proxy='' \
+				CURL_HOME='' XDG_CONFIG_HOME='' SSLKEYLOGFILE='' CURL_CA_BUNDLE='' SSL_CERT_FILE='' SSL_CERT_DIR='' \
 				/usr/local/libexec/dilu/curl -q \
 				-K <(printf 'url = "%s"\nuser = "%s:%s"\n' "$loki_url" "$loki_user" "$loki_token") \
 				--globoff --noproxy '*' --tlsv1.2 --proto =https --proto-redir =https --max-redirs 0 \
@@ -134,8 +134,8 @@ loki_push() {
 # Prints each masked line to the console and ships it. Flushes at 256 KiB or when the oldest line is
 # 5 s old. After a failed push it only prints; the exit status says whether it failed.
 ship_stream() {
-	local name=$1 head line= part rc t last=0 batch=() count=0 size=0 first=0 shipped=0 dropped=0 failed=0
-	local ts_us= ts_seq=0 esc entry cut
+	local name=$1 head line='' part rc t last=0 batch=() count=0 size=0 first=0 shipped=0 dropped=0 failed=0
+	local ts_us='' ts_seq=0 esc entry cut
 	LC_ALL=C
 	build_head "$name"
 	while ((!last)); do
@@ -245,7 +245,7 @@ if [[ ${1:-} == --dilu-run ]]; then
 	read -r -a names <<<"${DILU_NAMES:-}"
 	unset DILU_NAMES
 	# Fail closed: the signal without three good values on fd 8 must never run the command unshipped.
-	ship=0 load_warns= loki_url= loki_user= loki_token=
+	ship=0 load_warns='' loki_url='' loki_user='' loki_token=''
 	if [[ ${DILU_SHIP:-} == 1 ]]; then
 		unset DILU_SHIP
 		{ IFS= read -r loki_url && IFS= read -r loki_user && IFS= read -r loki_token; } 2>/dev/null <&8 || die "loki handoff failed" 70
@@ -286,7 +286,7 @@ if [[ ${1:-} == --dilu-run ]]; then
 			ctl_rep+=("$v")
 		done
 		ctl_rep[8]='\t'
-		batch=() count=0 size=0 first=0 failed=0 ts_us= ts_seq=0
+		batch=() count=0 size=0 first=0 failed=0 ts_us='' ts_seq=0
 	fi
 	# The status of each stage must survive: the stdout masker comes from PIPESTATUS, the stderr masker
 	# (a process substitution on fd 4) from wait, so neither can be confused with the command's code.

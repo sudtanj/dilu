@@ -538,7 +538,8 @@ for d in /bodies "${TMPDIR:-}" /tmp /dev/shm "${HOME:-}"; do
 	if [[ -n $d && -d $d && -w $d ]]; then ship_root=$d; break; fi
 done
 if [[ -z $ship_root ]]; then fail "no writable directory for the Loki tests"; ship_root=/tmp; fi
-ship_n=0 prefix=
+ship_n=0 prefix=''
+argv='' env='' selv='' cfg='' b2=''
 
 # ship_run [ENV...] -- COMMAND...: run_env with a fresh fake-curl prefix. The Bitwarden pairs come from
 # $sec (default: two secrets and the three Loki keys) through a file, so no secret sits in the job
@@ -641,7 +642,7 @@ ncalls
 [[ $code == 0 && $calls == 0 && $out == *'a:***'* && $out == *'ship:unset'* && $out == *err* && $out != *"command exited"* ]]
 ck $? "AC1: no Loki keys: console and exit as before, fake curl never called"
 
-sec= ship_run -- bash -c 'exit 7'
+sec='' ship_run -- bash -c 'exit 7'
 ncalls
 [[ $code == 7 && $calls == 0 && -z $out ]]
 ck $? "AC1: no Loki keys, no secrets: exit code passes through, no output added"
@@ -786,35 +787,35 @@ ship_run "${proxy_env[@]}" -- bash -c 'echo a; echo b >&2'
 ncalls
 ((calls >= 3))
 ck $? "AC5: stdout, stderr and dilu streams each push (3 calls)"
-bad=''
+problems=''
 for ((i = 1; i <= calls; i++)); do
 	rd argv "$prefix.$i.argv"
 	rd env "$prefix.$i.env"
-	rd sel "$prefix.$i.sel"
+	rd selv "$prefix.$i.selv"
 	rd cfg "$prefix.$i.config"
 	first=${argv%%$'\n'*}
-	[[ $first == -q ]] || bad+=" $i:-q-not-first"
-	for tok in "$LOKI_URL" "$LOKI_USER" "$LOKI_TOKEN" grafana.net; do [[ $argv != *"$tok"* ]] || bad+=" $i:argv-holds-$tok"; done
-	[[ $env != *DILU_LOKI* && $env != *"$LOKI_TOKEN"* && $env != *"$LOKI_USER"* && $env != *DILU_SHIP* ]] || bad+=" $i:env-leak"
+	[[ $first == -q ]] || problems+=" $i:-q-not-first"
+	for tok in "$LOKI_URL" "$LOKI_USER" "$LOKI_TOKEN" grafana.net; do [[ $argv != *"$tok"* ]] || problems+=" $i:argv-holds-$tok"; done
+	[[ $env != *DILU_LOKI* && $env != *"$LOKI_TOKEN"* && $env != *"$LOKI_USER"* && $env != *DILU_SHIP* ]] || problems+=" $i:env-leak"
 	for v in http_proxy https_proxy HTTPS_PROXY ALL_PROXY all_proxy NO_PROXY no_proxy CURL_HOME XDG_CONFIG_HOME SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR; do
-		[[ $sel == *$'\n'"$v="$'\n'* || $sel == "$v="$'\n'* ]] || bad+=" $i:$v-not-empty"
+		[[ $selv == *$'\n'"$v="$'\n'* || $selv == "$v="$'\n'* ]] || problems+=" $i:$v-not-empty"
 	done
-	[[ $cfg == *"url = \"$LOKI_URL\""* && $cfg == *"user = \"$LOKI_USER:$LOKI_TOKEN\""* ]] || bad+=" $i:config"
-	for f in -L -k --insecure -v --trace --trace-ascii --location --verbose; do argv_has "$prefix.$i.argv" "$f" && bad+=" $i:has$f"; done
+	[[ $cfg == *"url = \"$LOKI_URL\""* && $cfg == *"user = \"$LOKI_USER:$LOKI_TOKEN\""* ]] || problems+=" $i:config"
+	for f in -L -k --insecure -v --trace --trace-ascii --location --verbose; do argv_has "$prefix.$i.argv" "$f" && problems+=" $i:has$f"; done
 	for p in "--noproxy *" "--proto =https" "--proto-redir =https" "--max-redirs 0" "--connect-timeout 10" "--max-time 30" "--cacert /etc/ssl/certs/ca-certificates.crt"; do
-		argv_pair "$prefix.$i.argv" "${p%% *}" "${p#* }" || bad+=" $i:missing-$p"
+		argv_pair "$prefix.$i.argv" "${p%% *}" "${p#* }" || problems+=" $i:missing-$p"
 	done
-	for f in --globoff --tlsv1.2 --silent; do argv_has "$prefix.$i.argv" "$f" || bad+=" $i:missing$f"; done
+	for f in --globoff --tlsv1.2 --silent; do argv_has "$prefix.$i.argv" "$f" || problems+=" $i:missing$f"; done
 	kfile=''
 	prev=''
 	while IFS= read -r l; do
 		if [[ $prev == -K ]]; then kfile=$l; fi
 		prev=$l
 	done <"$prefix.$i.argv"
-	[[ $kfile =~ ^/(dev/fd|proc/[a-z0-9]+/fd)/[0-9]+$ ]] || bad+=" $i:K-not-a-pipe($kfile)"
+	[[ $kfile =~ ^/(dev/fd|proc/[a-z0-9]+/fd)/[0-9]+$ ]] || problems+=" $i:K-not-a-pipe($kfile)"
 done
-[[ -z $bad ]]
-out=$bad ck $? "AC5: every curl call: -q first, hardened flags, no secret in argv or env, proxy and config variables empty, config on a pipe"
+[[ -z $problems ]]
+out=$problems ck $? "AC5: every curl call: -q first, hardened flags, no secret in argv or env, proxy and config variables empty, config on a pipe"
 
 # --- AC6: nothing readable from /proc ---
 scan_head=$(printf 'tok="%s""%s"; nm="DILU_LO""KI_"\n' "${LOKI_TOKEN:0:4}" "${LOKI_TOKEN:4}")
@@ -901,22 +902,22 @@ ck $? "AC8: a on stdout and b on stderr ship as two streams, each with job=dilu"
 ck $? "AC8: labels whose variables are unset are omitted"
 
 ship_run GITHUB_REPOSITORY=own/repo GITHUB_JOB=build GITHUB_RUN_ID=123 -- bash -c 'echo a; echo b >&2'
-bad=''
+problems=''
 for s in stdout stderr dilu; do
 	body_of $s
-	[[ $sb == *'"repo":"own/repo"'* && $sb == *'"ci_job":"build"'* && $sb == *'"run_id":"123"'* && $sb == *'"job":"dilu"'* ]] || bad+=" $s"
+	[[ $sb == *'"repo":"own/repo"'* && $sb == *'"ci_job":"build"'* && $sb == *'"run_id":"123"'* && $sb == *'"job":"dilu"'* ]] || problems+=" $s"
 done
-[[ -z $bad ]]
-out=$bad ck $? "AC8: GitHub variables become repo, ci_job and run_id on every stream"
+[[ -z $problems ]]
+out=$problems ck $? "AC8: GitHub variables become repo, ci_job and run_id on every stream"
 
 ship_run CI_PROJECT_PATH=grp/proj CI_JOB_NAME=test CI_PIPELINE_ID=456 -- bash -c 'echo a; echo b >&2'
-bad=''
+problems=''
 for s in stdout stderr dilu; do
 	body_of $s
-	[[ $sb == *'"repo":"grp/proj"'* && $sb == *'"ci_job":"test"'* && $sb == *'"run_id":"456"'* ]] || bad+=" $s"
+	[[ $sb == *'"repo":"grp/proj"'* && $sb == *'"ci_job":"test"'* && $sb == *'"run_id":"456"'* ]] || problems+=" $s"
 done
-[[ -z $bad ]]
-out=$bad ck $? "AC8: GitLab variables map to the same labels"
+[[ -z $problems ]]
+out=$problems ck $? "AC8: GitLab variables map to the same labels"
 
 ship_run GITHUB_REPOSITORY=own/repo CI_PROJECT_PATH=grp/proj GITHUB_JOB= CI_JOB_NAME=test -- bash -c 'echo a'
 body_of stdout
@@ -940,32 +941,32 @@ ck $? "AC8: a label value cannot inject another label"
 
 # --- AC9: timestamps ---
 ship_run -- bash -c 'echo same; echo same; echo same; echo same >&2; echo same >&2'
-bad=''
+problems=''
 for s in stdout stderr; do
 	entries $s
-	((${#ets[@]} >= 2)) || bad+=" $s:count"
+	((${#ets[@]} >= 2)) || problems+=" $s:count"
 	for ((i = 0; i < ${#ets[@]}; i++)); do
-		[[ ${ets[i]} =~ ^[0-9]{19}$ ]] || bad+=" $s:fmt($i)"
-		if ((i > 0 && 10#${ets[i]} <= 10#${ets[i - 1]})); then bad+=" $s:order($i)"; fi
+		[[ ${ets[i]} =~ ^[0-9]{19}$ ]] || problems+=" $s:fmt($i)"
+		if ((i > 0 && 10#${ets[i]} <= 10#${ets[i - 1]})); then problems+=" $s:order($i)"; fi
 	done
 done
 entries stdout
-((${#ets[@]} == 3)) || bad+=" stdout-lines"
-[[ -z $bad ]]
-out=$bad ck $? "AC9: three identical lines get 19-digit timestamps, strictly increasing"
+((${#ets[@]} == 3)) || problems+=" stdout-lines"
+[[ -z $problems ]]
+out=$problems ck $? "AC9: three identical lines get 19-digit timestamps, strictly increasing"
 
 ship_run -- bash -c 'for i in {1..300}; do echo same; done'
 entries stdout
-bad=''
-((${#ets[@]} == 300)) || bad+=" count=${#ets[@]}"
+problems=''
+((${#ets[@]} == 300)) || problems+=" count=${#ets[@]}"
 for ((i = 1; i < ${#ets[@]}; i++)); do
 	if ((10#${ets[i]} <= 10#${ets[i - 1]})); then
-		bad+=" order($i)"
+		problems+=" order($i)"
 		break
 	fi
 done
-[[ -z $bad ]]
-out=$bad ck $? "AC9: 300 identical lines in a burst stay strictly increasing"
+[[ -z $problems ]]
+out=$problems ck $? "AC9: 300 identical lines in a burst stay strictly increasing"
 
 # --- AC10: the dilu stream and the final line ---
 sec="LD_PRELOAD=evil-value DB_PASS=$SECRET1 $loki_keys" ship_run -- bash -c 'echo out; exit 3'
@@ -1154,15 +1155,15 @@ for lcv in '' C.UTF-8; do
 	if [[ -n $lcv ]]; then lc=("LC_ALL=$lcv"); fi
 	ship_run "${lc[@]}" -- bash -c "$esc_cmd"
 	entries stdout
-	bad=''
-	((${#etx[@]} == 10)) || bad+=" count=${#etx[@]}"
+	problems=''
+	((${#etx[@]} == 10)) || problems+=" count=${#etx[@]}"
 	for ((i = 0; i < ${#esc_want[@]}; i++)); do
-		[[ ${etx[i]-none} == "${esc_want[i]}" ]] || bad+=" line$((i + 1)):'${etx[i]-none}'"
+		[[ ${etx[i]-none} == "${esc_want[i]}" ]] || problems+=" line$((i + 1)):'${etx[i]-none}'"
 	done
-	[[ ${etx[9]-none} == 'a\rb' || ${etx[9]-none} == 'a\u000db' ]] || bad+=" line10:'${etx[9]-none}'"
-	[[ $code == 0 && $out == *$'caf\xc3\xa9'* && $out == *$'\xff'* ]] || bad+=" console"
-	[[ -z $bad ]]
-	out=$bad ck $? "AC17: quote, backslash, tab, 0x01, ESC, é, 0xFF, é+0xFF, emoji and CR escape exactly (LC_ALL='$lcv')"
+	[[ ${etx[9]-none} == 'a\rb' || ${etx[9]-none} == 'a\u000db' ]] || problems+=" line10:'${etx[9]-none}'"
+	[[ $code == 0 && $out == *$'caf\xc3\xa9'* && $out == *$'\xff'* ]] || problems+=" console"
+	[[ -z $problems ]]
+	out=$problems ck $? "AC17: quote, backslash, tab, 0x01, ESC, é, 0xFF, é+0xFF, emoji and CR escape exactly (LC_ALL='$lcv')"
 done
 
 # --- AC18: 2 MiB across many lines ---
