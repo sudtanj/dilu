@@ -123,6 +123,10 @@ Store `BWS_ACCESS_TOKEN` as a masked CI/CD variable.
   apk versions in the Dockerfile on security releases.
 - A command running as the same user can race the config pipe or read shipper memory and obtain
   the Loki token. Scope the Grafana token to `logs:write`.
+- `dilu-env` turns core dumps off for its own processes so a crash cannot write a token to disk.
+  Your command keeps the soft core limit the job set, so core dumps of your command are unaffected.
+- Curl runs with an empty environment, so proxy variables, `OPENSSL_CONF` and similar settings from
+  earlier steps do not reach it.
 
 ## Development
 

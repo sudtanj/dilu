@@ -779,10 +779,26 @@ ncalls
 [[ $code == 0 && $calls == 0 && $out != *"not found"* && $out == "$listed_out" ]]
 ck $? "AC4: all three Loki keys listed but missing: no error, shipping off"
 
+# --- AC4: the command keeps the job's core limit, and no internal variable ---
+core_cmd='echo "core:$(ulimit -Sc) dc:${DILU_CORE-unset}"'
+got=$(
+	ulimit -Sc 1234
+	clean_env PATH="$PATH" BWS_ACCESS_TOKEN=tok FAKE_BWS_SECRETS= dilu-env bash -c "$core_cmd" 2>&1
+)
+[[ $got == "core:1234 dc:unset" ]]
+out=$got ck $? "AC4: the command sees the job's soft core limit and no DILU_CORE"
+got=$(
+	ulimit -Sc 1234
+	clean_env PATH="$PATH" BWS_ACCESS_TOKEN=tok DILU_CORE=7 FAKE_BWS_SECRETS="$loki_keys" FAKE_CURL_DIR_PREFIX="$ship_root/dilu-core-$$" dilu-env bash -c "$core_cmd" 2>&1
+)
+[[ $got == "core:1234 dc:unset"* ]]
+out=$got ck $? "AC4: a job-supplied DILU_CORE is ignored, and shipping keeps the limit"
+
 # --- AC5: how curl is called ---
 proxy_env=(http_proxy=http://proxy.invalid:3128 https_proxy=http://proxy.invalid:3128 HTTPS_PROXY=http://proxy.invalid:3128
 	ALL_PROXY=http://proxy.invalid:3128 all_proxy=http://proxy.invalid:3128 NO_PROXY=x no_proxy=x CURL_HOME=/nonexistent
-	XDG_CONFIG_HOME=/nonexistent SSLKEYLOGFILE=/nonexistent/keys CURL_CA_BUNDLE=/nonexistent/ca SSL_CERT_FILE=/nonexistent/ca SSL_CERT_DIR=/nonexistent)
+	XDG_CONFIG_HOME=/nonexistent SSLKEYLOGFILE=/nonexistent/keys CURL_CA_BUNDLE=/nonexistent/ca SSL_CERT_FILE=/nonexistent/ca SSL_CERT_DIR=/nonexistent
+	OPENSSL_CONF=/nonexistent/openssl.cnf OPENSSL_MODULES=/nonexistent HOSTALIASES=/nonexistent/aliases)
 ship_run "${proxy_env[@]}" -- bash -c 'echo a; echo b >&2'
 ncalls
 ((calls >= 3))
@@ -796,9 +812,16 @@ for ((i = 1; i <= calls; i++)); do
 	first=${argv%%$'\n'*}
 	[[ $first == -q ]] || problems+=" $i:-q-not-first"
 	for tok in "$LOKI_URL" "$LOKI_USER" "$LOKI_TOKEN" grafana.net; do [[ $argv != *"$tok"* ]] || problems+=" $i:argv-holds-$tok"; done
-	[[ $env != *DILU_LOKI* && $env != *"$LOKI_TOKEN"* && $env != *"$LOKI_USER"* && $env != *DILU_SHIP* ]] || problems+=" $i:env-leak"
-	for v in http_proxy https_proxy HTTPS_PROXY ALL_PROXY all_proxy NO_PROXY no_proxy CURL_HOME XDG_CONFIG_HOME SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR; do
-		[[ $selv == *$'\n'"$v="$'\n'* || $selv == "$v="$'\n'* ]] || problems+=" $i:$v-not-empty"
+	# curl runs under exec -c: bash itself adds PWD, OLDPWD, SHLVL and _, and nothing else may be exported.
+	while IFS= read -r l; do
+		[[ -z $l ]] && continue
+		v=${l#declare -x }
+		v=${v%%=*}
+		case $v in PWD | OLDPWD | SHLVL | _) ;; *) problems+=" $i:env-has-$v" ;; esac
+	done <<<"$env"
+	[[ $env != *"$LOKI_TOKEN"* && $env != *"$LOKI_USER"* ]] || problems+=" $i:env-leak"
+	for v in http_proxy https_proxy HTTPS_PROXY ALL_PROXY all_proxy NO_PROXY no_proxy CURL_HOME XDG_CONFIG_HOME SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR LC_ALL; do
+		[[ $selv == *"$v unset"* ]] || problems+=" $i:$v-set"
 	done
 	[[ $cfg == *"url = \"$LOKI_URL\""* && $cfg == *"user = \"$LOKI_USER:$LOKI_TOKEN\""* ]] || problems+=" $i:config"
 	for f in -L -k --insecure -v --trace --trace-ascii --location --verbose; do argv_has "$prefix.$i.argv" "$f" && problems+=" $i:has$f"; done
@@ -815,7 +838,7 @@ for ((i = 1; i <= calls; i++)); do
 	[[ $kfile =~ ^/(dev/fd|proc/[a-z0-9]+/fd)/[0-9]+$ ]] || problems+=" $i:K-not-a-pipe($kfile)"
 done
 [[ -z $problems ]]
-out=$problems ck $? "AC5: every curl call: -q first, hardened flags, no secret in argv or env, proxy and config variables empty, config on a pipe"
+out=$problems ck $? "AC5: every curl call: -q first, hardened flags, no secret in argv or env, empty environment (nothing planted by the job survives), config on a pipe"
 
 # --- AC6: nothing readable from /proc ---
 scan_head=$(printf 'tok="%s""%s"; nm="DILU_LO""KI_"\n' "${LOKI_TOKEN:0:4}" "${LOKI_TOKEN:4}")
@@ -830,6 +853,7 @@ for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do
 done
 [[ -e /proc/self/fd/8 ]] && echo "LEAK fd8"
 [[ -e /dev/fd/8 ]] && echo "LEAK devfd8"
+[[ -e /proc/self/fd/4 || -e /dev/fd/4 ]] && echo "LEAK fd4"
 [[ -r /proc/$PPID/environ && -r /proc/$PPID/cmdline ]] && echo ppid-readable
 echo "scan-done leak=$leak saw=$saw scanned>2=$((n > 2))"'
 for dk in '' DB_PASS DILU_LOKI_TOKEN; do
@@ -1166,6 +1190,21 @@ for lcv in '' C.UTF-8; do
 	out=$problems ck $? "AC17: quote, backslash, tab, 0x01, ESC, é, 0xFF, é+0xFF, emoji and CR escape exactly (LC_ALL='$lcv')"
 done
 
+# --- AC17: a line stays under Grafana's 256 KB after escaping ---
+# 131072 bytes of 0xFF become 393216 bytes of U+FFFD and of 0x01 become 786432 bytes of \u0001, so the cut
+# has to apply to the escaped text. The entry text is measured in bytes.
+for kind in '\xff' '\x01' '\"'; do
+	# shellcheck disable=SC2016
+	ship_run -- bash -c 'printf "$1%.0s" {1..131072}; echo' _ "$kind"
+	entries stdout
+	esc_bytes=$(
+		LC_ALL=C
+		echo "${#etx[0]}"
+	)
+	[[ $code == 0 && $out != *"push failed"* && ${#etx[@]} == 1 && $esc_bytes -lt 240001 && $esc_bytes -gt 1000 && ${etx[0]} == *" [truncated]" ]]
+	out="bytes=$esc_bytes code=$code" ck $? "AC17: 131072 bytes of $kind escape to under 240000 bytes, end in [truncated] and push fine"
+done
+
 # --- AC18: 2 MiB across many lines ---
 exp=''
 for ((i = 1; i <= 31000; i++)); do printf -v line 'L%06d %60s\n' "$i" ''; exp+=$line; done
@@ -1261,7 +1300,7 @@ for t in "${etx[@]}"; do
 done
 [[ $code == 0 && $out == "${exp}dilu-env: command exited with status 0" ]]
 ck $? "AC21: past the cap the console still shows every line and the step exits 0"
-[[ $shipped -gt 100000 && $shipped -le 262400 ]]
+[[ $shipped -gt 100000 && $shipped -le 262144 ]]
 out="shipped=$shipped" ck $? "AC21: the stdout stream ships about the cap (256 KiB here) and no more"
 [[ $dropped_lines == 1 && $dropped_n =~ ^[0-9]+$ && $dropped_n -gt 100000 && $dropped_n -lt 610000 ]]
 out="lines=$dropped_lines n=$dropped_n" ck $? "AC21: one dilu line reports the dropped byte count"

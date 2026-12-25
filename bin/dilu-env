@@ -5,7 +5,10 @@
 # the machine account in BWS_ACCESS_TOKEN can read when DILU_KEYS is empty.
 # -p: ignore BASH_ENV, SHELLOPTS and exported functions that an earlier CI step may have planted.
 set -euo pipefail
-# A crash must not write the Loki token (or a secret) into a core file.
+# A crash must not write the Loki token (or a secret) into a core file. The command gets the job's own
+# soft limit back: the parent records it, passes it to run mode in DILU_CORE, and run mode unsets it.
+if [[ ${1:-} == --dilu-run ]]; then core=${DILU_CORE:-0}; else core=$(ulimit -Sc); fi
+unset DILU_CORE
 ulimit -Sc 0 2>/dev/null || true
 
 die() { printf 'dilu-env: %s\n' "$1" >&2; exit "${2:-64}"; }
@@ -18,6 +21,7 @@ mask_line() {
 }
 
 mask_stream() {
+	set -e
 	if ((ship)); then
 		ship_stream "$1"
 		return
@@ -77,9 +81,9 @@ build_head() {
 }
 
 # Appends the escaped text in esc to batch. The microsecond clock plus a 3-digit counter keeps equal
-# lines in one microsecond distinct and increasing.
+# lines in one microsecond distinct and increasing. $1 stamps the entry with an earlier microsecond.
 loki_entry() {
-	local us=${EPOCHREALTIME/[.,]/}
+	local us=${1:-${EPOCHREALTIME/[.,]/}}
 	if [[ $us == "$ts_us" ]]; then ts_seq=$((ts_seq + 1)); else ts_us=$us ts_seq=0; fi
 	printf -v entry '["%s%03d","%s"]' "$ts_us" "$ts_seq" "$esc"
 	batch+=("$entry")
@@ -104,14 +108,14 @@ loki_push() {
 	for try in 1 2; do
 		out=$(
 			set +e
-			printf '%s' "$1" | http_proxy='' https_proxy='' HTTPS_PROXY='' ALL_PROXY='' all_proxy='' NO_PROXY='' no_proxy='' \
-				CURL_HOME='' XDG_CONFIG_HOME='' SSLKEYLOGFILE='' CURL_CA_BUNDLE='' SSL_CERT_FILE='' SSL_CERT_DIR='' \
-				/usr/local/libexec/dilu/curl -q \
+			# exec -c: curl starts with an empty environment, so nothing a job planted (proxy, OPENSSL_CONF,
+			# HOSTALIASES, SSLKEYLOGFILE ...) can steer it or load code into it.
+			printf '%s' "$1" | (exec -c /usr/local/libexec/dilu/curl -q \
 				-K <(printf 'url = "%s"\nuser = "%s:%s"\n' "$loki_url" "$loki_user" "$loki_token") \
 				--globoff --noproxy '*' --tlsv1.2 --proto =https --proto-redir =https --max-redirs 0 \
 				--cacert /etc/ssl/certs/ca-certificates.crt --silent --connect-timeout 10 --max-time 30 \
 				-H 'Content-Type: application/json' --data-binary @- --output /dev/null \
-				--write-out '%{http_code}' 2>/dev/null
+				--write-out '%{http_code}' 2>/dev/null)
 			printf ' %s' "${PIPESTATUS[1]}"
 		)
 		code=${out% *} rc=${out##* }
@@ -135,7 +139,8 @@ loki_push() {
 # 5 s old. After a failed push it only prints; the exit status says whether it failed.
 ship_stream() {
 	local name=$1 head line='' part rc t last=0 batch=() count=0 size=0 first=0 shipped=0 dropped=0 failed=0
-	local ts_us='' ts_seq=0 esc entry cut
+	local ts_us='' ts_seq=0 esc entry cut n
+	set -e
 	LC_ALL=C
 	build_head "$name"
 	while ((!last)); do
@@ -157,10 +162,18 @@ ship_stream() {
 		mask_line
 		printf '%s\n' "$line"
 		if ((!failed)); then
-			cut=$line
-			if ((${#cut} > 131072)); then cut=${cut:0:131072}' [truncated]'; fi
-			loki_esc "$cut"
-			if ((shipped >= ship_cap)); then
+			# Cut at 131072 bytes, then cut again until the escaped text fits: U+FFFD and \u00XX make a
+			# byte up to 6 times longer, and Grafana rejects a push holding a line over 256 KB.
+			n=131072
+			while :; do
+				cut=$line
+				if ((${#line} > n)); then cut=${line:0:n}' [truncated]'; fi
+				loki_esc "$cut"
+				if ((${#esc} <= 240000)); then break; fi
+				if ((n > ${#line})); then n=${#line}; fi
+				n=$((n * 240000 / ${#esc}))
+			done
+			if ((shipped + ${#esc} > ship_cap)); then
 				dropped=$((dropped + ${#esc}))
 			else
 				shipped=$((shipped + ${#esc}))
@@ -292,12 +305,17 @@ if [[ ${1:-} == --dilu-run ]]; then
 		ctl_rep[8]='\t'
 		batch=() count=0 size=0 first=0 failed=0 ts_us='' ts_seq=0
 	fi
+	warn_us=${EPOCHREALTIME/[.,]/}
 	# The status of each stage must survive: the stdout masker comes from PIPESTATUS, the stderr masker
 	# (a process substitution on fd 4) from wait, so neither can be confused with the command's code.
 	set +e +o pipefail
 	exec 4> >(mask_stream stderr >&2)
 	errpid=$!
-	"$@" 2>&4 4>&- | mask_stream stdout 4>&-
+	# Only the command gets its soft core limit back; every dilu-env process keeps 0.
+	(
+		ulimit -Sc "$core" 2>/dev/null || true
+		exec "$@"
+	) 2>&4 4>&- | mask_stream stdout 4>&-
 	status=("${PIPESTATUS[@]}")
 	exec 4>&-
 	err_status=0
@@ -313,7 +331,7 @@ if [[ ${1:-} == --dilu-run ]]; then
 		while IFS= read -r line; do
 			mask_line
 			loki_esc "$line"
-			loki_entry
+			loki_entry "$warn_us"
 		done <<<"$load_warns"
 	fi
 	line="dilu-env: command exited with status $cmd"
@@ -364,4 +382,5 @@ if loki_check; then
 fi
 unset DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN warns
 # exec replaces /proc/self/environ, so COMMAND's ancestors no longer show the token.
+export DILU_CORE=$core
 exec "$0" --dilu-run "$@"
