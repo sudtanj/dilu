@@ -517,7 +517,7 @@ if [[ -z $tar_dir ]]; then
 elif ! out=$(tar xz -C "$tar_dir" -f "$here/checkout.tar.gz" 2>&1); then
 	fail "tar extracts a checkout tarball ($out)"
 else
-	line= readme=
+	line='' readme=''
 	read -r line <"$tar_dir/owner-repo-abc123/sub/file.txt"
 	read -r readme <"$tar_dir/owner-repo-abc123/README"
 	if [[ $line == nested && $readme == "hello from checkout" ]]; then pass "tar extracts a checkout tarball"; else fail "tar extracts a checkout tarball (got '$line' '$readme')"; fi
