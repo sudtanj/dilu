@@ -99,7 +99,8 @@ Rationale: one place for credentials, and each step sees only the values it name
   as `nonroot`. The Dockerfile MUST be multi-stage; compilers, package managers and download
   tools stay in the build stage.
 - The final stage MUST contain only: the distroless base, one static bash (with `sh` linking to
-  it), `bws`, `dilu-env`, and the `tail` keepalive shim that GitHub container jobs call.
+  it), `bws`, `dilu-env`, the `tail` keepalive shim that GitHub container jobs call, and a
+  busybox `tar` built with only the tar applet, which `actions/checkout` needs when git is absent.
 - Dilu MUST build bash from pinned upstream source and patches, checksum-verified, statically
   linked, stripped, with no readline, no history, no programmable completion, no network
   redirections (`/dev/tcp`, `/dev/udp`) and no loadable builtins.

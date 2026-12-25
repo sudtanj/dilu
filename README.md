@@ -9,7 +9,8 @@ Image: [`docker.io/sudtanj/dilu-runner`](https://hub.docker.com/r/sudtanj/dilu-r
 `sha-<commit>` and `X.Y.Z`.
 
 The image contains a distroless Debian base (glibc), a static bash 5.3 built without readline,
-history, completion or `/dev/tcp`, the `bws` CLI, `dilu-env`, and a `tail` keepalive shim. It has
+history, completion or `/dev/tcp`, the `bws` CLI, `dilu-env`, a `tail` keepalive shim, and a static busybox `tar` built with only the tar applet
+(gzip included), so `actions/checkout` can unpack the repo without git. It has
 no package manager, no coreutils and no downloader, and it runs as `nonroot` (uid 65532).
 
 ## How it works
@@ -62,7 +63,8 @@ jobs:
 Put the `shell:` line and `BWS_ACCESS_TOKEN` on the steps that need secrets, not on the job, so
 other steps never see the token. Steps without them run in the image's plain bash. JavaScript actions such as
 `actions/checkout` write to the workspace as the host runner user; add `options: --user 1001` under
-`container:` if a step needs to write there.
+`container:` if a step needs to write there. With no git in the image, `actions/checkout` downloads
+the commit as a tarball: you get the files but no `.git` history.
 
 ## GitLab CI
 

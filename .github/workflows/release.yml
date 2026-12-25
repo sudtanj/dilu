@@ -94,7 +94,16 @@ jobs:
     timeout-minutes: 10
     container:
       image: ${{ needs.build.outputs.ref }}
+      # actions/checkout writes the workspace as the host runner user.
+      options: --user 1001
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout unpacked without git
+        run: '[[ -f README.md && -x bin/dilu-env ]]'
+
       - name: Load Bitwarden secrets through dilu-env
         shell: dilu-env bash --noprofile --norc -euo pipefail {0}
         env:

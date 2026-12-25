@@ -507,6 +507,22 @@ if [[ $code == 64 ]]; then pass "tail with swapped arguments rejected"; else fai
 run_tail 'tail -f /dev/null & pid=$!; read -r -t 1 _ <> <(:); if kill -0 $pid 2>/dev/null; then echo alive; fi; kill -TERM $pid; wait $pid; echo "exit:$?"'
 if [[ $out == $'alive\nexit:0' ]]; then pass "tail shim stays up until signalled and exits 0 on SIGTERM"; else fail "tail shim stays up until signalled and exits 0 on SIGTERM ($code: $out)"; fi
 
+# actions/checkout without git downloads a git-archive .tar.gz and runs `tar xz -C DIR -f FILE`.
+tar_dir=
+for d in "${TMPDIR:-}" /tmp /dev/shm "${HOME:-}"; do
+	if [[ -n $d && -d $d && -w $d ]]; then tar_dir=$d; break; fi
+done
+if [[ -z $tar_dir ]]; then
+	fail "no writable directory for the tar test"
+elif ! out=$(tar xz -C "$tar_dir" -f "$here/checkout.tar.gz" 2>&1); then
+	fail "tar extracts a checkout tarball ($out)"
+else
+	line= readme=
+	read -r line <"$tar_dir/owner-repo-abc123/sub/file.txt"
+	read -r readme <"$tar_dir/owner-repo-abc123/README"
+	if [[ $line == nested && $readme == "hello from checkout" ]]; then pass "tar extracts a checkout tarball"; else fail "tar extracts a checkout tarball (got '$line' '$readme')"; fi
+fi
+
 if ((failures)); then
 	printf '%d test(s) failed\n' "$failures"
 	exit 1
