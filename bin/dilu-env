@@ -187,9 +187,12 @@ ship_stream() {
 # eval: the listed keys, each of which must exist, or every secret when none are listed.
 if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; then
 	read -r -a want <<<"${2#--dilu-dump}"
-	all=() names=() warns=()
+	all=() names=() warns=() shipping=0
 	for name in DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN; do
-		if [[ -v $name && ${!name@a} == *x* ]]; then printf '%s=%q\n' "$name" "${!name}"; fi
+		if [[ -v $name && ${!name@a} == *x* ]]; then
+			printf '%s=%q\n' "$name" "${!name}"
+			shipping=1
+		fi
 	done
 	if ((${#want[@]})); then
 		all=("${want[@]}")
@@ -233,7 +236,8 @@ if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; t
 		names+=("$name")
 	done
 	printf 'export DILU_NAMES=%q\n' "${names[*]}"
-	if ((${#warns[@]})); then
+	# Only run mode with shipping on reads the warnings; without Loki keys the output stays as it was.
+	if ((shipping && ${#warns[@]})); then
 		printf -v name '%s\n' "${warns[@]}"
 		printf 'warns=%q\n' "${name%$'\n'}"
 	fi
@@ -304,7 +308,6 @@ if [[ ${1:-} == --dilu-run ]]; then
 	ship_failed=0
 	if ((status[1] || err_status)); then ship_failed=1; fi
 	LC_ALL=C
-	printf 'dilu-env: command exited with status %s\n' "$cmd" >&2
 	build_head dilu
 	if [[ -n $load_warns ]]; then
 		while IFS= read -r line; do
@@ -318,6 +321,7 @@ if [[ ${1:-} == --dilu-run ]]; then
 	loki_esc "$line"
 	loki_entry
 	loki_flush
+	printf 'dilu-env: command exited with status %s\n' "$cmd" >&2
 	if ((failed)); then ship_failed=1; fi
 	exit $((cmd ? cmd : ship_failed ? 69 : 0))
 fi
