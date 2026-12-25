@@ -66,6 +66,9 @@ if [[ $code != 0 && $out != *ran* ]]; then pass "duplicate key with the same val
 run_env "${base[@]}" -- no-such-command-xyz
 if [[ $code == 127 ]]; then pass "command not found exits 127"; else fail "command not found exits 127 ($code: $out)"; fi
 
+run_env "${base[@]}" -- echo builtin-ran
+if [[ $code == 0 && $out == *builtin-ran* ]]; then pass "COMMAND may be a bash builtin"; else fail "COMMAND may be a bash builtin ($code: $out)"; fi
+
 # --- Loading every secret, named by key ---
 # shellcheck disable=SC2016
 run_env "${base[@]}" "EXPECT1=$SECRET1" "EXPECT2=$SECRET2" -- bash -c '[[ $DB_PASS == "$EXPECT1" && $API_KEY == "$EXPECT2" ]] && echo match'

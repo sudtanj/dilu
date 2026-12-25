@@ -311,10 +311,12 @@ if [[ ${1:-} == --dilu-run ]]; then
 	set +e +o pipefail
 	exec 4> >(mask_stream stderr >&2)
 	errpid=$!
-	# Only the command gets its soft core limit back; every dilu-env process keeps 0.
+	# Only the command gets its soft core limit back, after this subshell drops the Loki credentials
+	# and masks. No exec, so COMMAND may still be a bash builtin as before.
 	(
+		unset -v loki_url loki_user loki_token masks
 		ulimit -Sc "$core" 2>/dev/null || true
-		exec "$@"
+		"$@"
 	) 2>&4 4>&- | mask_stream stdout 4>&-
 	status=("${PIPESTATUS[@]}")
 	exec 4>&-
