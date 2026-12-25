@@ -791,7 +791,7 @@ problems=''
 for ((i = 1; i <= calls; i++)); do
 	rd argv "$prefix.$i.argv"
 	rd env "$prefix.$i.env"
-	rd selv "$prefix.$i.selv"
+	rd selv "$prefix.$i.sel"
 	rd cfg "$prefix.$i.config"
 	first=${argv%%$'\n'*}
 	[[ $first == -q ]] || problems+=" $i:-q-not-first"
