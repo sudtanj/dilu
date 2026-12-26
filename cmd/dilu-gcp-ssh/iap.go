@@ -16,9 +16,9 @@ import (
 // The relay framing, as gcloud and the Google SDKs speak it.
 const (
 	relayProtocol = "relay.tunnel.cloudproxy.app"
-	frameSID        = 0x0001
-	frameData       = 0x0004
-	frameAck        = 0x0007
+	frameSID      = 0x0001
+	frameData     = 0x0004
+	frameAck      = 0x0007
 
 	dialTimeout    = 15 * time.Second
 	readLimit      = 64 * 1024
@@ -219,8 +219,8 @@ type relayAddr struct{}
 func (relayAddr) Network() string { return "iap" }
 func (relayAddr) String() string  { return "iap-relay" }
 
-func (c *tunnelConn) LocalAddr() net.Addr                { return relayAddr{} }
-func (c *tunnelConn) RemoteAddr() net.Addr               { return relayAddr{} }
-func (c *tunnelConn) SetDeadline(time.Time) error        { return nil }
-func (c *tunnelConn) SetReadDeadline(time.Time) error    { return nil }
-func (c *tunnelConn) SetWriteDeadline(time.Time) error   { return nil }
+func (c *tunnelConn) LocalAddr() net.Addr              { return relayAddr{} }
+func (c *tunnelConn) RemoteAddr() net.Addr             { return relayAddr{} }
+func (c *tunnelConn) SetDeadline(time.Time) error      { return nil }
+func (c *tunnelConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *tunnelConn) SetWriteDeadline(time.Time) error { return nil }
