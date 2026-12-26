@@ -1,0 +1,77 @@
+#!/usr/bin/bash
+# Test double for the static curl at /usr/local/libexec/dilu/curl. Pure bash builtins: the image has no
+# mkdir, mktemp, cat or rm.
+# Both knobs below are read from the environment, or from the parent's when curl's own is empty.
+# FAKE_CURL_DIR_PREFIX: path prefix for the record files; the directory must exist. Call N (from 1) writes
+#   PREFIX.N.argv   one argument per line
+#   PREFIX.N.env    `export -p`
+#   PREFIX.N.sel    the proxy, CURL_HOME, SSLKEYLOGFILE, CURL_CA_BUNDLE and LC_ALL variables: NAME=value or NAME unset
+#   PREFIX.N.config the text read from the file named after -K
+#   PREFIX.N.body   stdin, byte for byte (trailing newlines kept)
+# FAKE_CURL_CODES: space-separated replies, one per call, the last repeating. Each is an HTTP code to
+#   print (any text is printed as is, so `abc` tests a bad write-out), or `exit:N` to print nothing and exit N.
+#   Unset means 204.
+# Prints nothing but the reply code, so no recorded secret ever reaches stdout.
+set -uo pipefail
+
+# dilu-env starts curl with an empty environment (exec -c), so the two knobs cannot arrive as variables.
+# They come from the parent process's startup environment instead and are never exported: the recorded
+# environment must show exactly what real curl gets.
+prefix=${FAKE_CURL_DIR_PREFIX:-} fake_codes=${FAKE_CURL_CODES:-}
+if [[ -z $prefix ]]; then
+	mapfile -d '' parent_env <"/proc/$PPID/environ" 2>/dev/null || true
+	for kv in "${parent_env[@]}"; do
+		case $kv in
+		FAKE_CURL_DIR_PREFIX=*) prefix=${kv#*=} ;;
+		FAKE_CURL_CODES=*) fake_codes=${kv#*=} ;;
+		esac
+	done
+fi
+if [[ -z $prefix ]]; then
+	printf 'fake curl: FAKE_CURL_DIR_PREFIX is not set\n' >&2
+	exit 98
+fi
+
+# Claim the lowest free call number atomically: noclobber makes the create fail if the file exists.
+n=0
+while :; do
+	n=$((n + 1))
+	if (
+		set -o noclobber
+		: >"$prefix.$n.argv"
+	) 2>/dev/null; then break; fi
+done
+
+printf '%s\n' "$@" >"$prefix.$n.argv"
+if (($# == 0)); then : >"$prefix.$n.argv"; fi
+export -p >"$prefix.$n.env"
+
+: >"$prefix.$n.sel"
+for v in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy NO_PROXY no_proxy CURL_HOME XDG_CONFIG_HOME SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR LC_ALL; do
+	if [[ -v $v ]]; then
+		printf '%s=%s\n' "$v" "${!v}" >>"$prefix.$n.sel"
+	else
+		printf '%s unset\n' "$v" >>"$prefix.$n.sel"
+	fi
+done
+
+cfg_file=
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+	if [[ ${args[i]} == -K ]]; then cfg_file=${args[i + 1]-}; fi
+done
+cfg=
+if [[ -n $cfg_file ]]; then IFS= read -r -d '' cfg <"$cfg_file" || true; fi
+printf '%s' "$cfg" >"$prefix.$n.config"
+
+body=
+IFS= read -r -d '' body || true
+printf '%s' "$body" >"$prefix.$n.body"
+
+read -r -a codes <<<"${fake_codes:-204}"
+((${#codes[@]})) || codes=(204)
+i=$((n - 1))
+((i < ${#codes[@]})) || i=$((${#codes[@]} - 1))
+reply=${codes[i]}
+if [[ $reply == exit:* ]]; then exit "${reply#exit:}"; fi
+printf '%s' "$reply"

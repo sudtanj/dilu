@@ -84,7 +84,7 @@ Label values are escaped with the same JSON escaper as log lines, so a quote or 
 ### Limits applied to shipped lines
 
 - Order of work on each line: join partial reads, apply the masks, cut at 131,072 bytes, escape. The console gets the masked, uncut line. A secret that straddles byte 131,072 or a read timeout is therefore masked before the cut. Messages on the `dilu` stream go through the masks too.
-- Lines over 131,072 bytes are cut to that length plus ` [truncated]` for shipping. Grafana's cap is 256 KB and rejects the whole push with 400.
+- Lines over 131,072 bytes are cut to that length plus ` [truncated]` for shipping. Grafana's cap is 256 KB and rejects the whole push with 400. After escaping, an entry holds at most 240,000 bytes: a line whose escaped text is longer (U+FFFD and \u00XX make a byte up to 6 times longer) is cut shorter, still ending in ` [truncated]`.
 - Control bytes are escaped as `\u00XX` (tab as `\t`). A line that is not wholly valid UTF-8 has every byte of 0x80 and above replaced by `�`, so the body is always valid JSON in UTF-8. Valid UTF-8 passes through unchanged. A cut inside a multi-byte character makes the line invalid, so that line takes the replacement. NUL bytes are lost already, since bash `read` drops them.
 - The shipper and the `dilu` push run with `LC_ALL=C` set inside `dilu-env` only; the command's environment is untouched. Lengths and patterns are byte-based whatever locale the job exports.
 

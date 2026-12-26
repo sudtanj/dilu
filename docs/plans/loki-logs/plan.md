@@ -184,12 +184,11 @@ All three or none. Anything else exits 65 before the command, naming keys, never
 ### Curl call
 
 ```
-printf '%s' "$body" | http_proxy= https_proxy= HTTPS_PROXY= ALL_PROXY= all_proxy= NO_PROXY= no_proxy= \
-  CURL_HOME= XDG_CONFIG_HOME= SSLKEYLOGFILE= CURL_CA_BUNDLE= SSL_CERT_FILE= SSL_CERT_DIR= \
-  /usr/local/libexec/dilu/curl -q -K <(printf 'url = "%s"\nuser = "%s:%s"\n' "$loki_url" "$loki_user" "$loki_token") \
+# exec -c starts curl with an empty environment, so no variable a job planted can reach it.
+printf '%s' "$body" | (exec -c /usr/local/libexec/dilu/curl -q -K <(printf 'url = "%s"\nuser = "%s:%s"\n' "$loki_url" "$loki_user" "$loki_token") \
   --globoff --noproxy '*' --tlsv1.2 --proto =https --proto-redir =https --max-redirs 0 \
   --cacert /etc/ssl/certs/ca-certificates.crt --silent --connect-timeout 10 --max-time 30 \
-  -H 'Content-Type: application/json' --data-binary @- --output /dev/null --write-out '%{http_code}' 2>/dev/null
+  -H 'Content-Type: application/json' --data-binary @- --output /dev/null --write-out '%{http_code}' 2>/dev/null)
 ```
 
 - `-q` is the first argument, or curl would read a `.curlrc`. No `-L`. Never `-k`, `--insecure`, `-v`, `--trace`. The config pipe and the body pipe are two separate fds.
@@ -211,11 +210,11 @@ code=${out% *}; rc=${out##* }
 
 Final status is the command's code if non-zero, else 69 if any shipper or the final push failed, else 0.
 
-- A failed shipper returns the internal status `SHIP_FAIL=199`, never 69, so it cannot be mistaken for a command code in the common case.
-- Inner group: `"$@" 2>&1 1>&3 3>&- | mask_stream stderr >&2` leaves `PIPESTATUS` = (command, stderr shipper). The group exits with the command's code if non-zero, else the stderr shipper's status.
-- Outer pipeline `PIPESTATUS` = (inner group, stdout shipper). Main derives `cmd` (0 when the inner status is 0 or `SHIP_FAIL`, else the inner status) and `ship_failed` (the inner status is `SHIP_FAIL`, or the stdout shipper returned `SHIP_FAIL`, or the final push fails).
+- A failed shipper exits 1. There is no reserved status: the stdout shipper is a pipeline element, so its status comes from `PIPESTATUS[1]`; the stderr shipper is a process substitution on fd 4 (`exec 4> >(mask_stream stderr >&2); errpid=$!`), so its status comes from `wait "$errpid"`. Neither can collide with a command exit code.
+- Pipeline: `set +e +o pipefail`, then `( ulimit -Sc "$core"; exec "$@" ) 2>&4 4>&- | mask_stream stdout 4>&-`. `PIPESTATUS` = (command, stdout shipper). Then `exec 4>&-` and `wait "$errpid"`.
+- Main derives `cmd` (`PIPESTATUS[0]`) and `ship_failed` (the stdout shipper or the stderr shipper returned non-zero, or the final push fails).
 - The final line `dilu-env: command exited with status N` always shows `cmd`. The step exits `cmd` if non-zero, else 69 if `ship_failed`, else 0.
-- Known limit: a command that itself exits 199 is read as "command 0, stderr shipper failed" and the step exits 69. Accepted; recorded under Open risks. The engineer may close it (for example with a status byte on a spare pipe) only if the code stays small.
+- A command that exits 199 is a plain command exit: the step exits 199 and the final line shows 199 (test AC12).
 
 ## dilu-env changes in detail
 
@@ -252,7 +251,7 @@ while :; do
     rc 1 (EOF): line+=part; if line is empty, stop; else this is the last line, stop after it
   apply masks; printf '%s\n' "$line"  (console, always, full length)
   unless failed or capped: cut, escape, loki_entry; size += ${#entry}; count++; if size >= 262144 flush
-done; flush; note the cap if hit; return $(( failed ? SHIP_FAIL : 0 ))
+done; flush; note the cap if hit; return $failed
 ```
 
   The timeout is clamped to at least 1 second (`read -t 0` only polls). Only `rc > 128` is a timeout. `rc 1` is EOF only when nothing was read in the whole line; text read with rc 1 is a final unterminated line. `flush` calls `loki_push`; on failure it sets `failed=1` and drops the batch. After `failed`, the console path stays and nothing is buffered.
@@ -422,7 +421,7 @@ Files: `bin/dilu-env`, `tests/run.sh`.
 
 Acceptance: map rows 5, 7 to 19 and 21 pass; existing tests pass; no change to console output when shipping is off.
 
-Constraints: no subshell per line (a command substitution per push is fine); no external binary besides `/usr/local/libexec/dilu/curl`; token only in memory and curl's config pipe; `-q` first; no `-k`; never print the response body; `set -e` stays inside shippers with `+e` only around the `PIPESTATUS` capture; `LC_ALL=C` never exported; shipper failure returns `SHIP_FAIL=199` and the final line shows the command's own code; mask, then cut, then escape; no new flags or knobs; if the escaper is too slow for the 2 MiB test under 60 s in CI, say so in the PR before widening scope. Re-check on the image's bash 5.3 that `read -t` keeps the partial text after a timeout.
+Constraints: no subshell per line (a command substitution per push is fine); no external binary besides `/usr/local/libexec/dilu/curl`; token only in memory and curl's config pipe; `-q` first; no `-k`; never print the response body; `set -e` stays inside shippers with `+e` only around the `PIPESTATUS` capture; `LC_ALL=C` never exported; shipper failure returns 1 (status via PIPESTATUS and wait) and the final line shows the command's own code; mask, then cut, then escape; no new flags or knobs; if the escaper is too slow for the 2 MiB test under 60 s in CI, say so in the PR before widening scope. Re-check on the image's bash 5.3 that `read -t` keeps the partial text after a timeout.
 
 Verify: `make test IMAGE=dilu-runner:ci` in CI; the `jq` step.
 
@@ -474,7 +473,7 @@ Verify: `grep -n 'Version' .specify/memory/constitution.md` shows 2.1.0; read-th
 | Batch | Secret straddles cut or timeout | Mask before cut, join partials | Masked | 7 |
 | Batch | Huge output | Flush at 256 KiB, 32 MiB cap | Bounded memory and Grafana volume | 18, 21 |
 | Batch | Quiet command | Timed read, clamp to 1 s | Flush by 5 s | 19 |
-| Exit | Shipper failure hides or replaces command code | `PIPESTATUS`, `SHIP_FAIL` | Command code wins; final line shows it | 12 |
+| Exit | Shipper failure hides or replaces command code | `PIPESTATUS`, `wait $errpid` | Command code wins; final line shows it | 12 |
 | Signal | Command killed | Status 137 | Final line shipped | 14 |
 | Signal | `dilu-env` or job killed | None | Tail lost, documented | none |
 | Build | Checksum differs, dynamic curl, extra protocol | Build gates | Build fails | 22 |
@@ -546,7 +545,6 @@ Rollback: remove the three Bitwarden secrets (shipping off at once, no image cha
 ## Open risks
 
 - Unverified: curl 8.24.0 configures against the static OpenSSL 3.5.10 packages and links with `-all-static` (step 1 closes this in CI); `printf` high-byte behaviour in the musl bash (the plan avoids it); the escaper's speed in pure bash; `read -t` partial-text behaviour on bash 5.3.
-- A command that itself exits 199 is read as a stderr shipper failure: it reports final-line status 0 and the step exits 69.
 - Up to three failed pushes per step (about 66 s worst case with Grafana fully down) before the step exits.
 - Quota exhaustion fails every wrapped step; `DILU_LOKI_STRICT=0` is the follow-up if the kill rule fires.
 - Release smoke depends on Grafana being up, and on the owner adding the keys first.

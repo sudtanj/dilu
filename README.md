@@ -9,9 +9,10 @@ Image: [`docker.io/sudtanj/dilu-runner`](https://hub.docker.com/r/sudtanj/dilu-r
 `sha-<commit>` and `X.Y.Z`.
 
 The image contains a distroless Debian base (glibc), a static bash 5.3 built without readline,
-history, completion or `/dev/tcp`, the `bws` CLI, `dilu-env`, a `tail` keepalive shim, and a static busybox `tar` built with only the tar applet
-(gzip included), so `actions/checkout` can unpack the repo without git. It has
-no package manager, no coreutils and no downloader, and it runs as `nonroot` (uid 65532).
+history, completion or `/dev/tcp`, the `bws` CLI, `dilu-env`, a `tail` keepalive shim, a static busybox `tar` built with only the tar applet
+(gzip included), so `actions/checkout` can unpack the repo without git, and a static HTTPS-only
+curl at `/usr/local/libexec/dilu/curl` that only `dilu-env` uses. It has no package manager and no
+coreutils, and steps have no `curl` or `wget` on `PATH`. It runs as `nonroot` (uid 65532).
 
 ## How it works
 
@@ -44,6 +45,22 @@ secret; one holding only spaces or commas is an error (exit 64). Your command ne
 
 It exits before running your command when the token is missing (exit 64) or Bitwarden returns an
 error. Otherwise it exits with your command's exit code.
+
+## Shipping logs to Grafana Cloud Loki
+
+Add three secrets to the Bitwarden project your machine account reads: `DILU_LOKI_URL` (the push
+URL, `https://<stack>.grafana.net/loki/api/v1/push`), `DILU_LOKI_USER` (the numeric user) and
+`DILU_LOKI_TOKEN` (a token scoped to `logs:write` and nothing else). From the next run, `dilu-env`
+pushes each step's masked stdout and stderr to Loki, plus a final `dilu-env: command exited with
+status N` line. Streams carry the labels `job=dilu`, `stream`, `repo`, `ci_job` and `run_id`. Each
+run adds up to three streams per step, which is fine for one user because Grafana counts only
+recently active streams. Remove the secrets to turn shipping off. With none of the three keys,
+shipping is off and `dilu-env` says nothing.
+
+Your command never sees the three keys. If a push fails, the step exits 69 unless your command
+already failed, and the stderr line `dilu-env: loki push failed: ...` gives the reason. Each push
+is retried once after 2 seconds. Only Grafana Cloud URLs are accepted, and runners behind an HTTP
+proxy cannot ship. One or two of the keys, or an invalid value, exits 65 before your command runs.
 
 ## GitHub Actions
 
@@ -93,14 +110,33 @@ Store `BWS_ACCESS_TOKEN` as a masked CI/CD variable.
   account can read. Give each pipeline its own machine account, scoped to the projects it needs.
 - A failed Bitwarden call is not retried, because the retry would re-run your command. Retry the
   CI job instead.
+- Grafana keeps shipped lines for 14 days on the free tier. Anything the masker misses (a secret
+  split over two lines, encoded, or under 4 characters) is stored there.
+- Shipping adds bash work per line, so logs over a few MB slow the step. A push failure or an
+  exhausted quota fails the step.
+- Lines up to 128 KiB ship whole; longer ones are cut in Loki only. Each stream stops shipping at
+  32 MiB per step.
+- A job that is cancelled or killed loses up to 5 seconds of unflushed output.
+- Config errors before the Loki config is read (a missing `BWS_ACCESS_TOKEN`, a `bws` failure) go
+  to the console only.
+- Trivy does not see the static curl or the OpenSSL inside it. Bump `CURL_VERSION` and the pinned
+  apk versions in the Dockerfile on security releases.
+- A command running as the same user can race the config pipe or read shipper memory and obtain
+  the Loki token. Scope the Grafana token to `logs:write`.
+- `dilu-env` turns core dumps off for its own processes so a crash cannot write a token to disk.
+  Your command keeps the soft core limit the job set, so core dumps of your command are unaffected.
+- Curl runs with an empty environment, so proxy variables, `OPENSSL_CONF` and similar settings from
+  earlier steps do not reach it.
 
 ## Development
 
 ```bash
 make lint             # shellcheck
 make image            # docker build -t dilu-runner:dev .
-make test             # run tests/run.sh inside the image with a fake bws
+make test             # run tests/run.sh inside the image with a fake bws and curl
 make check-size       # fail above 64 MiB
+make check-curl       # curl lists only http and https, with OpenSSL
+make check-tls        # the image's curl gets HTTP 200 from https://github.com
 ```
 
 The release workflow (`.github/workflows/release.yml`) runs the same targets, scans the image with

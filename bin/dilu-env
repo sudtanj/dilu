@@ -5,17 +5,194 @@
 # the machine account in BWS_ACCESS_TOKEN can read when DILU_KEYS is empty.
 # -p: ignore BASH_ENV, SHELLOPTS and exported functions that an earlier CI step may have planted.
 set -euo pipefail
+# A crash must not write the Loki token (or a secret) into a core file. The command gets the job's own
+# soft limit back: the parent records it, passes it to run mode in DILU_CORE, and run mode unsets it.
+if [[ ${1:-} == --dilu-run ]]; then core=${DILU_CORE:-0}; else core=$(ulimit -Sc); fi
+unset DILU_CORE
+ulimit -Sc 0 2>/dev/null || true
 
 die() { printf 'dilu-env: %s\n' "$1" >&2; exit "${2:-64}"; }
 
+mask_line() {
+	local v
+	for v in "${masks[@]}"; do
+		line=${line//"$v"/***}
+	done
+}
+
 mask_stream() {
-	local line v
+	set -e
+	if ((ship)); then
+		ship_stream "$1"
+		return
+	fi
+	local line
 	while IFS= read -r line || [[ -n $line ]]; do
-		for v in "${masks[@]}"; do
-			line=${line//"$v"/***}
-		done
+		mask_line
 		printf '%s\n' "$line"
 	done
+}
+
+# Loki shipping, run mode only. Every function runs under LC_ALL=C (byte-based patterns and lengths)
+# and reads state from its caller's variables: batch, count, size, first, failed, head, ts_us, ts_seq.
+ship_cap=33554432
+
+# Sets esc to $1 as the inside of a JSON string. A line that is not wholly valid UTF-8 has every byte of
+# 0x80 and above replaced with U+FFFD; patterns only, because printf of a high byte differs by locale.
+loki_esc() {
+	local i c v cb
+	esc=${1//\\/\\\\}
+	esc=${esc//\"/\\\"}
+	if [[ $esc == *[[:cntrl:]]* ]]; then
+		for i in "${!ctl[@]}"; do
+			c=${ctl[i]}
+			if [[ $esc == *"$c"* ]]; then esc=${esc//"$c"/${ctl_rep[i]}}; fi
+		done
+	fi
+	# shellcheck disable=SC2295
+	if [[ $esc == *[$'\x80'-$'\xff']* ]]; then
+		# Valid sequences become "a", longest first, so removing one never glues its neighbours together.
+		cb=[$'\x80'-$'\xbf']
+		v=${esc//$'\xf0'[$'\x90'-$'\xbf']$cb$cb/a}
+		v=${v//[$'\xf1'-$'\xf3']$cb$cb$cb/a}
+		v=${v//$'\xf4'[$'\x80'-$'\x8f']$cb$cb/a}
+		v=${v//$'\xe0'[$'\xa0'-$'\xbf']$cb/a}
+		v=${v//[$'\xe1'-$'\xec']$cb$cb/a}
+		v=${v//$'\xed'[$'\x80'-$'\x9f']$cb/a}
+		v=${v//[$'\xee'-$'\xef']$cb$cb/a}
+		v=${v//[$'\xc2'-$'\xdf']$cb/a}
+		if [[ $v == *[$'\x80'-$'\xff']* ]]; then esc=${esc//[$'\x80'-$'\xff']/�}; fi
+	fi
+}
+
+# Sets head to the start of a push body for stream $1. Label values pass through the line escaper.
+build_head() {
+	local name=$1 labels=
+	set -- repo "${GITHUB_REPOSITORY:-${CI_PROJECT_PATH:-}}" ci_job "${GITHUB_JOB:-${CI_JOB_NAME:-}}" \
+		run_id "${GITHUB_RUN_ID:-${CI_PIPELINE_ID:-}}"
+	while (($#)); do
+		if [[ -n $2 ]]; then
+			loki_esc "$2"
+			labels+=",\"$1\":\"$esc\""
+		fi
+		shift 2
+	done
+	head="{\"streams\":[{\"stream\":{\"job\":\"dilu\",\"stream\":\"$name\"$labels},\"values\":["
+}
+
+# Appends the escaped text in esc to batch. The microsecond clock plus a 3-digit counter keeps equal
+# lines in one microsecond distinct and increasing. $1 stamps the entry with an earlier microsecond.
+loki_entry() {
+	local us=${1:-${EPOCHREALTIME/[.,]/}}
+	if [[ $us == "$ts_us" ]]; then ts_seq=$((ts_seq + 1)); else ts_us=$us ts_seq=0; fi
+	printf -v entry '["%s%03d","%s"]' "$ts_us" "$ts_seq" "$esc"
+	batch+=("$entry")
+	size=$((size + ${#entry}))
+	count=$((count + 1))
+	if ((count == 1)); then first=$EPOCHSECONDS; fi
+}
+
+loki_flush() {
+	((count)) || return 0
+	local body IFS=,
+	body=$head${batch[*]}']}]}'
+	IFS=$' \t\n'
+	batch=() count=0 size=0
+	loki_push "$body" || failed=1
+}
+
+# POSTs $1. A network error, 429 or 5xx is retried once after 2 s; the failure reason goes to stderr
+# and never holds the body, user or token. Curl reads its config from a pipe, never from argv.
+loki_push() {
+	local out code rc reason try
+	for try in 1 2; do
+		out=$(
+			set +e
+			# exec -c: curl starts with an empty environment, so nothing a job planted (proxy, OPENSSL_CONF,
+			# HOSTALIASES, SSLKEYLOGFILE ...) can steer it or load code into it.
+			printf '%s' "$1" | (exec -c /usr/local/libexec/dilu/curl -q \
+				-K <(printf 'url = "%s"\nuser = "%s:%s"\n' "$loki_url" "$loki_user" "$loki_token") \
+				--globoff --noproxy '*' --tlsv1.2 --proto =https --proto-redir =https --max-redirs 0 \
+				--cacert /etc/ssl/certs/ca-certificates.crt --silent --connect-timeout 10 --max-time 30 \
+				-H 'Content-Type: application/json' --data-binary @- --output /dev/null \
+				--write-out '%{http_code}' 2>/dev/null)
+			printf ' %s' "${PIPESTATUS[1]}"
+		)
+		code=${out% *} rc=${out##* }
+		if [[ $rc == 0 && $code =~ ^[0-9]{3}$ ]]; then
+			if [[ $code == 2* ]]; then return 0; fi
+			reason="HTTP $code"
+		else
+			reason="curl exit $rc"
+		fi
+		if ((try == 1)) && [[ $rc != 0 || $code == 429 || $code == 5* ]]; then
+			read -r -t 2 <> <(:) || true
+		else
+			break
+		fi
+	done
+	printf 'dilu-env: loki push failed: %s\n' "$reason" >&2
+	return 1
+}
+
+# Prints each masked line to the console and ships it. Flushes at 256 KiB or when the oldest line is
+# 5 s old. After a failed push it only prints; the exit status says whether it failed.
+ship_stream() {
+	local name=$1 head line='' part rc t last=0 batch=() count=0 size=0 first=0 shipped=0 dropped=0 failed=0
+	local ts_us='' ts_seq=0 esc entry cut n
+	set -e
+	LC_ALL=C
+	build_head "$name"
+	while ((!last)); do
+		if ((count && EPOCHSECONDS - first >= 5)); then loki_flush; fi
+		if ((count)); then
+			t=$((first + 5 - EPOCHSECONDS))
+			if ((t < 1)); then t=1; fi
+			IFS= read -r -t "$t" part && rc=0 || rc=$?
+		else
+			IFS= read -r part && rc=0 || rc=$?
+		fi
+		# On a timeout bash keeps the partial text in part, so the line carries on in the next read.
+		line+=$part
+		if ((rc > 128)); then continue; fi
+		if ((rc)); then
+			[[ -n $line ]] || break
+			last=1
+		fi
+		mask_line
+		printf '%s\n' "$line"
+		if ((!failed)); then
+			# Cut at 131072 bytes, then cut again until the escaped text fits: U+FFFD and \u00XX make a
+			# byte up to 6 times longer, and Grafana rejects a push holding a line over 256 KB.
+			n=131072
+			while :; do
+				cut=$line
+				if ((${#line} > n)); then cut=${line:0:n}' [truncated]'; fi
+				loki_esc "$cut"
+				if ((${#esc} <= 240000)); then break; fi
+				if ((n > ${#line})); then n=${#line}; fi
+				n=$((n * 240000 / ${#esc}))
+			done
+			if ((shipped + ${#esc} > ship_cap)); then
+				dropped=$((dropped + ${#esc}))
+			else
+				shipped=$((shipped + ${#esc}))
+				loki_entry
+				if ((size >= 262144)); then loki_flush; fi
+			fi
+		fi
+		line=
+	done
+	loki_flush
+	if ((dropped && !failed)); then
+		build_head dilu
+		line="dilu-env: $name shipping stopped at the 32 MiB cap, dropped $dropped bytes"
+		mask_line
+		loki_esc "$line"
+		loki_entry
+		loki_flush
+	fi
+	return "$failed"
 }
 
 # Dump mode: bws runs `dilu-env -c "--dilu-dump [KEY...]"` as its --shell with --no-inherit-env,
@@ -23,7 +200,13 @@ mask_stream() {
 # eval: the listed keys, each of which must exist, or every secret when none are listed.
 if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; then
 	read -r -a want <<<"${2#--dilu-dump}"
-	all=() names=()
+	all=() names=() warns=() shipping=0
+	for name in DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN; do
+		if [[ -v $name && ${!name@a} == *x* ]]; then
+			printf '%s=%q\n' "$name" "${!name}"
+			shipping=1
+		fi
+	done
 	if ((${#want[@]})); then
 		all=("${want[@]}")
 	else
@@ -34,10 +217,13 @@ if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; t
 	skip() {
 		if ((${#want[@]})); then die "secret $1: $2" 65; fi
 		printf 'dilu-env: skipping secret %s: %s\n' "$1" "$2" >&2
+		warns+=("dilu-env: skipping secret $1: $2")
 	}
 	for name in "${all[@]}"; do
 		# Check before -v: an array subscript in a name would run arithmetic expansion.
 		if ((${#want[@]})) && [[ ! $name =~ ^[A-Z][A-Z0-9_]*$ ]]; then die "invalid key $name" 65; fi
+		# The Loki keys never reach the command, so they skip the found check and the warnings.
+		case $name in DILU_LOKI_URL | DILU_LOKI_USER | DILU_LOKI_TOKEN) continue ;; esac
 		if [[ ! -v $name || ${!name@a} != *x* ]]; then
 			if ((${#want[@]})); then die "secret $name not found" 65; fi
 			continue
@@ -63,6 +249,11 @@ if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; t
 		names+=("$name")
 	done
 	printf 'export DILU_NAMES=%q\n' "${names[*]}"
+	# Only run mode with shipping on reads the warnings; without Loki keys the output stays as it was.
+	if ((shipping && ${#warns[@]})); then
+		printf -v name '%s\n' "${warns[@]}"
+		printf 'warns=%q\n' "${name%$'\n'}"
+	fi
 	exit 0
 fi
 
@@ -70,6 +261,17 @@ if [[ ${1:-} == --dilu-run ]]; then
 	shift
 	read -r -a names <<<"${DILU_NAMES:-}"
 	unset DILU_NAMES
+	# Fail closed: the signal without three good values on fd 8 must never run the command unshipped.
+	ship=0 load_warns='' loki_url='' loki_user='' loki_token=''
+	if [[ ${DILU_SHIP:-} == 1 ]]; then
+		unset DILU_SHIP
+		{ IFS= read -r loki_url && IFS= read -r loki_user && IFS= read -r loki_token; } 2>/dev/null <&8 || die "loki handoff failed" 70
+		[[ -n $loki_url && -n $loki_user && -n $loki_token ]] || die "loki handoff failed" 70
+		IFS= read -r -d '' load_warns 2>/dev/null <&8 || true
+		load_warns=${load_warns%$'\n'}
+		exec 8<&-
+		ship=1
+	fi
 	masks=()
 	for name in "${names[@]}"; do
 		# Mask each line of multi-line values; lines under 4 characters would mangle unrelated output.
@@ -77,6 +279,7 @@ if [[ ${1:-} == --dilu-run ]]; then
 			if ((${#line} >= 4)); then masks+=("$line"); fi
 		done <<<"${!name}"
 	done
+	if ((ship && ${#loki_token} >= 4)); then masks+=("$loki_token"); fi
 	# Longest first, so masking a short secret never leaves part of a longer one exposed.
 	for ((i = 1; i < ${#masks[@]}; i++)); do
 		for ((j = i; j > 0 && ${#masks[j]} > ${#masks[j - 1]}; j--)); do
@@ -89,15 +292,66 @@ if [[ ${1:-} == --dilu-run ]]; then
 			printf '::add-mask::%s\n' "$v"
 		done
 	fi
-	{ "$@" 2>&1 1>&3 3>&- | mask_stream >&2; } 3>&1 | mask_stream
-	exit
+	if ((ship)); then
+		ctl=() ctl_rep=()
+		for i in {1..31} 127; do
+			printf -v v '%02x' "$i"
+			# shellcheck disable=SC2059
+			printf -v v "\\x$v"
+			ctl+=("$v")
+			printf -v v '\\u%04x' "$i"
+			ctl_rep+=("$v")
+		done
+		ctl_rep[8]='\t'
+		batch=() count=0 size=0 first=0 failed=0 ts_us='' ts_seq=0
+	fi
+	warn_us=${EPOCHREALTIME/[.,]/}
+	# The status of each stage must survive: the stdout masker comes from PIPESTATUS, the stderr masker
+	# (a process substitution on fd 4) from wait, so neither can be confused with the command's code.
+	set +e +o pipefail
+	exec 4> >(mask_stream stderr >&2)
+	errpid=$!
+	# Only the command gets its soft core limit back, after this subshell drops the Loki credentials
+	# and masks. No exec, so COMMAND may still be a bash builtin as before.
+	(
+		unset -v loki_url loki_user loki_token masks
+		ulimit -Sc "$core" 2>/dev/null || true
+		"$@"
+	) 2>&4 4>&- | mask_stream stdout 4>&-
+	status=("${PIPESTATUS[@]}")
+	exec 4>&-
+	err_status=0
+	wait "$errpid" || err_status=$?
+	set -e -o pipefail
+	cmd=${status[0]}
+	if ((!ship)); then exit "$cmd"; fi
+	ship_failed=0
+	if ((status[1] || err_status)); then ship_failed=1; fi
+	LC_ALL=C
+	build_head dilu
+	if [[ -n $load_warns ]]; then
+		while IFS= read -r line; do
+			mask_line
+			loki_esc "$line"
+			loki_entry "$warn_us"
+		done <<<"$load_warns"
+	fi
+	line="dilu-env: command exited with status $cmd"
+	mask_line
+	loki_esc "$line"
+	loki_entry
+	loki_flush
+	printf 'dilu-env: command exited with status %s\n' "$cmd" >&2
+	if ((failed)); then ship_failed=1; fi
+	exit $((cmd ? cmd : ship_failed ? 69 : 0))
 fi
 
 if [[ ${1:-} == -- ]]; then shift; fi
 (($#)) || die "no command given"
 [[ -n ${BWS_ACCESS_TOKEN:-} ]] || die "BWS_ACCESS_TOKEN is not set"
 list=${DILU_KEYS:-}
-unset DILU_KEYS
+# Job-supplied Loki values and handoff signal must not steer where logs go or fake the handoff.
+unset DILU_KEYS DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN DILU_SHIP warns
 # Flatten newlines too: read stops at the first one, and a YAML block scalar has several.
 read -r -a keys <<<"${list//[$',\t\r\n']/ }"
 [[ -z $list || ${#keys[@]} -gt 0 ]] || die "DILU_KEYS lists no keys"
@@ -111,5 +365,24 @@ unset BASH_ENV ENV
 exports=$(/usr/local/bin/bws run --no-inherit-env --shell "$0" -- "--dilu-dump ${keys[*]}") || exit
 unset BWS_ACCESS_TOKEN
 eval "$exports"
+# Succeeds when shipping is on; none of the three keys means off, one or two is an error.
+loki_check() {
+	local LC_ALL=C k n=0 missing=()
+	for k in DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN; do
+		if [[ -v $k ]]; then n=$((n + 1)); else missing+=("$k"); fi
+	done
+	((n)) || return 1
+	((n == 3)) || die "missing ${missing[*]}; set all three or none" 65
+	[[ $DILU_LOKI_URL =~ ^https://[a-z0-9-]+(\.[a-z0-9-]+)*\.grafana\.net/loki/api/v1/push$ ]] || die "DILU_LOKI_URL is invalid" 65
+	[[ $DILU_LOKI_USER =~ ^[0-9]+$ ]] || die "DILU_LOKI_USER is invalid" 65
+	[[ $DILU_LOKI_TOKEN =~ ^[A-Za-z0-9._~+/=-]+$ ]] || die "DILU_LOKI_TOKEN is invalid" 65
+}
+if loki_check; then
+	# A process substitution is a pipe, never a file. Run mode reads it once and closes it.
+	exec 8< <({ printf '%s\n' "$DILU_LOKI_URL" "$DILU_LOKI_USER" "$DILU_LOKI_TOKEN"; [[ -z ${warns-} ]] || printf '%s\n' "$warns"; })
+	export DILU_SHIP=1
+fi
+unset DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN warns
 # exec replaces /proc/self/environ, so COMMAND's ancestors no longer show the token.
+export DILU_CORE=$core
 exec "$0" --dilu-run "$@"
