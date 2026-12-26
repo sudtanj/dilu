@@ -341,6 +341,9 @@ func TestStdinReadError(t *testing.T) {
 
 func TestKeepaliveAnswered(t *testing.T) {
 	e := newEnv(t)
+	// The reply timeout must not fire on its own here: the injected sleep would return at once and
+	// race the server's reply. Only a cancelled run ends it.
+	e.a.sleep = func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() }
 	started, release := make(chan struct{}), make(chan struct{})
 	e.sshd.behavior = func(s *sshdSession) {
 		close(started)
@@ -382,7 +385,7 @@ func TestSignalBeforeStart(t *testing.T) {
 	defer cancel(nil)
 	e.relay.script(relayStep{status: 503})
 	e.a.sleep = func(context.Context, time.Duration) error {
-		cancel(syscall.SIGINT)
+		cancel(signalCause(syscall.SIGINT))
 		return context.Canceled
 	}
 	if code := e.runCtx(ctx); code != 130 {
@@ -405,7 +408,7 @@ func TestSignalAfterStart(t *testing.T) {
 	done := make(chan int, 1)
 	go func() { done <- e.runCtx(ctx) }()
 	<-started
-	cancel(syscall.SIGTERM)
+	cancel(signalCause(syscall.SIGTERM))
 	code := <-done
 	e.wantTool(code, 206)
 	eventually(t, "key deleted", func() bool { return len(e.g.deletes()) == 1 })

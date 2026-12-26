@@ -163,7 +163,7 @@ func TestDeleteSurvivesCancel(t *testing.T) {
 	done := make(chan int, 1)
 	go func() { done <- e.runCtx(ctx) }()
 	<-started
-	cancel(syscall.SIGTERM)
+	cancel(signalCause(syscall.SIGTERM))
 	<-done
 	eventually(t, "delete request", func() bool { return len(e.g.deletes()) == 1 })
 	if w := warnings(e); len(w) != 0 {

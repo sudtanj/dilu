@@ -176,6 +176,7 @@ func (r *fakeRelay) bridge(ctx context.Context, c *websocket.Conn) {
 				}
 			}
 			if err != nil {
+				_ = c.CloseNow() // the sshd side is gone: tell the client, as the real relay does
 				return
 			}
 		}
