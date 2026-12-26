@@ -2,6 +2,8 @@
 
 Status: planned (cuts recorded in plan.md, "Cut from spec"); reviewed three times, review decisions folded in. Scope: `bin/dilu-env`, `Dockerfile`, `image/curl.sha256`, `Makefile`, `tests/`, `.github/workflows/release.yml`, `README.md`, `.specify/memory/constitution.md`.
 
+Amendment (2026-12-26, owner request): with shipping on, the console no longer shows the command's output. Each masked line goes to Loki only. Before the command starts, stderr gets `dilu-env: output goes to Grafana Loki only: {job="dilu",run_id="<id>"}` (the `run_id` part only when the CI run ID is all digits). dilu-env's own errors and the final status line still print to stderr. Output in a batch whose push failed, and everything after it on that stream, is dropped, not printed. Where an acceptance criterion below says the console shows the command's output with shipping on, read it as: the console shows none of it, and Loki gets it.
+
 ## Who it is for
 
 The owner of a Dilu pipeline (one person today) who runs jobs on GitHub Actions or GitLab CI and wants every step's output kept somewhere searchable, outside the CI vendor, on Grafana Cloud's free tier.

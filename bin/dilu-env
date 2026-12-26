@@ -137,8 +137,8 @@ loki_push() {
 	return 1
 }
 
-# Prints each masked line to the console and ships it. Flushes at 256 KiB or when the oldest line is
-# 5 s old. After a failed push it only prints; the exit status says whether it failed.
+# Ships each masked line to Loki and never to the console. Flushes at 256 KiB or when the oldest
+# line is 5 s old. After a failed push it drops the rest; the exit status says whether it failed.
 ship_stream() {
 	local name=$1 head line='' part rc t last=0 batch=() count=0 size=0 first=0 shipped=0 dropped=0 failed=0
 	local ts_us='' ts_seq=0 esc entry cut n
@@ -162,7 +162,6 @@ ship_stream() {
 			last=1
 		fi
 		mask_line
-		printf '%s\n' "$line"
 		if ((!failed)); then
 			# Cut at 131072 bytes, then cut again until the escaped text fits: U+FFFD and \u00XX make a
 			# byte up to 6 times longer, and Grafana rejects a push holding a line over 256 KB.
@@ -306,6 +305,9 @@ if [[ ${1:-} == --dilu-run ]]; then
 		done
 		ctl_rep[8]='\t'
 		batch=() count=0 size=0 first=0 failed=0 ts_us='' ts_seq=0
+		v=${GITHUB_RUN_ID:-${CI_PIPELINE_ID:-}}
+		if [[ $v =~ ^[0-9]+$ ]]; then v=",run_id=\"$v\""; else v=; fi
+		printf 'dilu-env: output goes to Grafana Loki only: {job="dilu"%s}\n' "$v" >&2
 	fi
 	warn_us=${EPOCHREALTIME/[.,]/}
 	# The status of each stage must survive: the stdout masker comes from PIPESTATUS, the stderr masker

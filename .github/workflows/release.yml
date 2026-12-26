@@ -159,6 +159,8 @@ jobs:
           if ! out=$(dilu-env bash --noprofile --norc -c 'echo "dilu smoke $GITHUB_SHA"' 2>&1); then printf '%s\n' "$out"; exit 1; fi
           printf '%s\n' "$out"
           [[ $out == *"dilu-env: command exited with status 0"* ]] || { echo "::error::no shipped final status line; are the DILU_LOKI_* keys in Bitwarden?"; exit 1; }
+          [[ $out == *"output goes to Grafana Loki only"* ]] || { echo "::error::no Loki pointer line"; exit 1; }
+          [[ $out != *"dilu smoke"* ]] || { echo "::error::command output reached the console"; exit 1; }
 
   # Version tags point at the digest the smoke job just tested.
   tag:
