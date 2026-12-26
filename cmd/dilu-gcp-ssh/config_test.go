@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -103,6 +104,30 @@ func TestConfigErrors(t *testing.T) {
 				t.Fatal("want an error")
 			}
 			wantUsage(t, err, c.variable, strings.TrimSpace(c.value))
+		})
+	}
+}
+
+func TestKeyParseProblemNamed(t *testing.T) {
+	quoted, err := json.Marshal(string(canary.saKeyJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ name, value, want string }{
+		{"json string", string(quoted), fmt.Sprintf("(%d bytes, a JSON string instead)", len(quoted))},
+		{"array", "[1]", "(3 bytes, a JSON array instead)"},
+		{"field of the wrong type", `{"type":5}`, "(10 bytes, field type is a JSON number)"},
+		{"byte order mark", "\uFEFF{}", "(5 bytes, starts with a byte order mark)"},
+		{"raw newline in a string", "{\"private_key\":\"a\nb\"}", "(21 bytes, syntax error at byte 18)"},
+		{"base64", "ewogICJ0eXBlIjog", "(16 bytes, syntax error at byte 1)"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, err := loadKey(c.value)
+			wantUsage(t, err, "GCP_SA_KEY", c.value)
+			if !strings.Contains(err.Error(), c.want) {
+				t.Errorf("message %q does not contain %q", err, c.want)
+			}
 		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
@@ -93,7 +94,7 @@ func loadKey(raw string) ([]byte, string, error) {
 		ClientEmail string `json:"client_email"`
 	}
 	if err := json.Unmarshal([]byte(raw), &k); err != nil {
-		return nil, "", newErr(classUsage, false, "GCP_SA_KEY is not a JSON object")
+		return nil, "", newErr(classUsage, false, "GCP_SA_KEY is not a JSON object (%d bytes, %s)", len(raw), jsonProblem(raw, err))
 	}
 	switch {
 	case k.Type != "service_account":
@@ -104,4 +105,22 @@ func loadKey(raw string) ([]byte, string, error) {
 		return nil, "", newErr(classUsage, false, "GCP_SA_KEY has no valid client_email")
 	}
 	return []byte(raw), k.ClientEmail, nil
+}
+
+// jsonProblem says why the key failed to parse using only lengths, offsets and JSON types, never a
+// byte of the value, so a misstored secret can be diagnosed from the log.
+func jsonProblem(raw string, err error) string {
+	var syn *json.SyntaxError
+	var typ *json.UnmarshalTypeError
+	switch {
+	case strings.HasPrefix(raw, "\uFEFF"):
+		return "starts with a byte order mark"
+	case errors.As(err, &typ) && typ.Field != "":
+		return "field " + typ.Field + " is a JSON " + typ.Value
+	case errors.As(err, &typ):
+		return "a JSON " + typ.Value + " instead"
+	case errors.As(err, &syn):
+		return fmt.Sprintf("syntax error at byte %d", syn.Offset)
+	}
+	return "unparseable"
 }
