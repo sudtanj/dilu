@@ -1,8 +1,15 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +18,33 @@ import (
 	"testing"
 	"time"
 )
+
+// otherTLSServer serves a certificate that is not httptest's built-in one, which every httptest TLS
+// server shares, so a second server is no proof of a certificate outside the bundle.
+func otherTLSServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "other"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	srv.StartTLS()
+	return srv
+}
 
 func writeCA(t *testing.T, srv *httptest.Server) string {
 	t.Helper()
@@ -153,7 +187,7 @@ func TestNoProxyUsed(t *testing.T) {
 func TestOnlyBundleRootsTrusted(t *testing.T) {
 	trusted := httptest.NewTLSServer(http.NotFoundHandler())
 	defer trusted.Close()
-	other := httptest.NewTLSServer(http.NotFoundHandler())
+	other := otherTLSServer(t)
 	defer other.Close()
 	api, ws, err := newHTTPClients(writeCA(t, trusted))
 	if err != nil {

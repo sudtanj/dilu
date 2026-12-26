@@ -89,7 +89,9 @@ func TestConfigErrors(t *testing.T) {
 		{"email uppercase", "GCP_SA_KEY", keyWith(t, func(m map[string]any) { m["client_email"] = "Ci-Deploy@placeholder-project.iam.gserviceaccount.com" })},
 		{"email other domain", "GCP_SA_KEY", keyWith(t, func(m map[string]any) { m["client_email"] = "ci-deploy@example.com" })},
 		{"email short local part", "GCP_SA_KEY", keyWith(t, func(m map[string]any) { m["client_email"] = "ci@placeholder-project.iam.gserviceaccount.com" })},
-		{"email path injection", "GCP_SA_KEY", keyWith(t, func(m map[string]any) { m["client_email"] = "ci-deploy@placeholder-project.iam.gserviceaccount.com/../x" })},
+		{"email path injection", "GCP_SA_KEY", keyWith(t, func(m map[string]any) {
+			m["client_email"] = "ci-deploy@placeholder-project.iam.gserviceaccount.com/../x"
+		})},
 		{"key over 64 KiB", "GCP_SA_KEY", bigKey},
 	}
 	for _, c := range cases {
