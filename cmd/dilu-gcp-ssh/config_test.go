@@ -116,6 +116,7 @@ func TestKeyParseProblemNamed(t *testing.T) {
 	cases := []struct{ name, value, want string }{
 		{"json string", string(quoted), fmt.Sprintf("(%d bytes, a JSON string instead)", len(quoted))},
 		{"array", "[1]", "(3 bytes, a JSON array instead)"},
+		{"field of the wrong type", `{"type":5}`, "(10 bytes, field type is a JSON number)"},
 		{"byte order mark", "\uFEFF{}", "(5 bytes, starts with a byte order mark)"},
 		{"raw newline in a string", "{\"private_key\":\"a\nb\"}", "(21 bytes, syntax error at byte 18)"},
 		{"base64", "ewogICJ0eXBlIjog", "(16 bytes, syntax error at byte 1)"},

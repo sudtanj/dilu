@@ -115,6 +115,8 @@ func jsonProblem(raw string, err error) string {
 	switch {
 	case strings.HasPrefix(raw, "\uFEFF"):
 		return "starts with a byte order mark"
+	case errors.As(err, &typ) && typ.Field != "":
+		return "field " + typ.Field + " is a JSON " + typ.Value
 	case errors.As(err, &typ):
 		return "a JSON " + typ.Value + " instead"
 	case errors.As(err, &syn):
