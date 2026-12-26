@@ -812,11 +812,13 @@ got=$(
 )
 [[ $got == "core:1234 dc:unset" ]]
 out=$got ck $? "AC4: the command sees the job's soft core limit and no DILU_CORE"
+prefix=$ship_root/dilu-core-$$
 got=$(
 	ulimit -Sc 1234
-	clean_env PATH="$PATH" BWS_ACCESS_TOKEN=tok DILU_CORE=7 FAKE_BWS_SECRETS="$loki_keys" FAKE_CURL_DIR_PREFIX="$ship_root/dilu-core-$$" dilu-env bash -c "$core_cmd" 2>&1
+	clean_env PATH="$PATH" BWS_ACCESS_TOKEN=tok DILU_CORE=7 FAKE_BWS_SECRETS="$loki_keys" FAKE_CURL_DIR_PREFIX="$prefix" dilu-env bash -c "$core_cmd" 2>&1
 )
-[[ $got == "core:1234 dc:unset"* ]]
+shipped stdout
+[[ $so == "core:1234 dc:unset" && $got != *core:* ]]
 out=$got ck $? "AC4: a job-supplied DILU_CORE is ignored, and shipping keeps the limit"
 
 # --- AC5: how curl is called ---
