@@ -130,21 +130,23 @@ jobs:
           BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
           DILU_KEYS: DOCKERHUB_TOKEN
         run: |
-          [[ -n ${DOCKERHUB_TOKEN:-} ]] || { echo "DOCKERHUB_TOKEN not loaded"; exit 1; }
-          [[ -z ${DOCKER_HUB_KEY:-} ]] || { echo "DILU_KEYS did not filter out DOCKER_HUB_KEY"; exit 1; }
-          [[ -z ${DILU_KEYS:-} ]] || { echo "DILU_KEYS leaked into the step"; exit 1; }
-          [[ -z ${BWS_ACCESS_TOKEN:-} ]] || { echo "BWS_ACCESS_TOKEN leaked into the step"; exit 1; }
+          # This step's output goes to Loki only; each check exits with its own code (11-17), which the
+          # console shows in the final "command exited with status N" line.
+          [[ -n ${DOCKERHUB_TOKEN:-} ]] || { echo "DOCKERHUB_TOKEN not loaded"; exit 11; }
+          [[ -z ${DOCKER_HUB_KEY:-} ]] || { echo "DILU_KEYS did not filter out DOCKER_HUB_KEY"; exit 12; }
+          [[ -z ${DILU_KEYS:-} ]] || { echo "DILU_KEYS leaked into the step"; exit 13; }
+          [[ -z ${BWS_ACCESS_TOKEN:-} ]] || { echo "BWS_ACCESS_TOKEN leaked into the step"; exit 14; }
           # No process in the container may still carry the token in its startup environment.
           # Only processes of this job's user (1001) are readable, so this covers nothing else.
           # The pattern is split so this script's own text never matches it.
           for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do
             mapfile -d '' vars 2>/dev/null < "$f" || continue
             for v in "${vars[@]}"; do
-              [[ $v != BWS_ACCESS_TOKEN=* ]] || { echo "token visible in $f"; exit 1; }
-              [[ $v != *DILU_LOKI_* && $v != *glc"_"* ]] || { echo "Loki config visible in $f"; exit 1; }
+              [[ $v != BWS_ACCESS_TOKEN=* ]] || { echo "token visible in $f"; exit 15; }
+              [[ $v != *DILU_LOKI_* && $v != *glc"_"* ]] || { echo "Loki config visible in $f"; exit 16; }
             done
           done
-          [[ ! -e /proc/self/fd/8 ]] || { echo "fd 8 leaked into the step"; exit 1; }
+          [[ ! -e /proc/self/fd/8 ]] || { echo "fd 8 leaked into the step"; exit 17; }
           echo "loaded value (should print ***): $DOCKERHUB_TOKEN"
           echo "bash $BASH_VERSION, uid $EUID"
           echo "dilu smoke $GITHUB_SHA"

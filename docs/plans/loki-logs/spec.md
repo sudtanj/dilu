@@ -75,8 +75,8 @@ Label values are escaped with the same JSON escaper as log lines, so a quote or 
 
 - Each of `stdout` and `stderr` has its own batch, flushed when it reaches 256 KiB or its oldest line is 5 seconds old, and once more at the end. The `dilu` stream is pushed once, after the command ends. Memory holds at most one batch per stream (about 1.1 MiB with one extra line).
 - A push is `curl` with 30 s total and 10 s connect timeouts. A network error, HTTP 429 or 5xx is retried once, after 2 s. Other 4xx fail at once. Retrying a batch is safe: Loki drops entries with the same stream, timestamp and text.
-- After a stream's first push fails for good, that stream stops shipping for the rest of the step, keeps passing output to the console, and drops the rest. The streams run in separate processes, so each stops on its own failure: at most three failed pushes per step.
-- Cap: each of `stdout` and `stderr` ships at most 32 MiB of body text per step (64 MiB for the step). Past the cap that stream stops shipping, the console is unaffected, and one `dilu` line reports the dropped byte count. The cap never fails the step.
+- After a stream's first push fails for good, that stream stops shipping for the rest of the step and drops the rest. The streams run in separate processes, so each stops on its own failure: at most three failed pushes per step.
+- Cap: each of `stdout` and `stderr` ships at most 32 MiB of body text per step (64 MiB for the step). Past the cap that stream stops shipping, the rest is dropped, and one `dilu` line reports the dropped byte count. The cap never fails the step.
 - Exit code: the command's non-zero code wins. If the command exited 0 and a push failed, exit 69 (sysexits `EX_UNAVAILABLE`). Both cases print `dilu-env: loki push failed: <reason>` to stderr, where `<reason>` is `HTTP <status>` or `curl exit <n>`. It never includes the token or the response body. This amends Principle V, which says the exit code passes through unchanged. Exit 69 can collide with a command that exits 69; the stderr line tells them apart.
 - Internal failures: a failed handoff between `dilu-env`'s two stages exits 70 with `dilu-env: loki handoff failed`, before the command runs.
 - Timestamps are `EPOCHREALTIME` at read time, in nanoseconds, with a counter in the last three digits so equal-text lines in the same microsecond stay distinct and increasing.
@@ -85,7 +85,7 @@ Label values are escaped with the same JSON escaper as log lines, so a quote or 
 
 ### Limits applied to shipped lines
 
-- Order of work on each line: join partial reads, apply the masks, cut at 131,072 bytes, escape. The console gets the masked, uncut line. A secret that straddles byte 131,072 or a read timeout is therefore masked before the cut. Messages on the `dilu` stream go through the masks too.
+- Order of work on each line: join partial reads, apply the masks, cut at 131,072 bytes, escape. A secret that straddles byte 131,072 or a read timeout is therefore masked before the cut. Messages on the `dilu` stream go through the masks too.
 - Lines over 131,072 bytes are cut to that length plus ` [truncated]` for shipping. Grafana's cap is 256 KB and rejects the whole push with 400. After escaping, an entry holds at most 240,000 bytes: a line whose escaped text is longer (U+FFFD and \u00XX make a byte up to 6 times longer) is cut shorter, still ending in ` [truncated]`.
 - Control bytes are escaped as `\u00XX` (tab as `\t`). A line that is not wholly valid UTF-8 has every byte of 0x80 and above replaced by `�`, so the body is always valid JSON in UTF-8. Valid UTF-8 passes through unchanged. A cut inside a multi-byte character makes the line invalid, so that line takes the replacement. NUL bytes are lost already, since bash `read` drops them.
 - The shipper and the `dilu` push run with `LC_ALL=C` set inside `dilu-env` only; the command's environment is untouched. Lengths and patterns are byte-based whatever locale the job exports.

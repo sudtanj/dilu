@@ -62,7 +62,8 @@ the three keys, shipping is off and `dilu-env` says nothing.
 With shipping on, the console shows only `dilu-env`'s own lines: one
 `dilu-env: output goes to Grafana Loki only: {job="dilu",run_id="N"}` line to paste into Grafana
 Explore, any errors, and the final status line. Workflow commands your command prints, such as
-`::error::` or `::group::`, reach Loki and not the runner, so GitHub does not act on them.
+`::error::` or `::group::`, reach Loki and not the runner, so GitHub does not act on them. This
+includes steps that use `shell: dilu-env ...`: their own `echo` output goes to Loki too.
 
 Your command never sees the three keys. If a push fails, the step exits 69 unless your command
 already failed, and the stderr line `dilu-env: loki push failed: ...` gives the reason. Output that
@@ -124,7 +125,8 @@ Store `BWS_ACCESS_TOKEN` as a masked CI/CD variable.
   exhausted quota fails the step.
 - Lines up to 128 KiB ship whole; longer ones are cut in Loki only. Each stream stops shipping at
   32 MiB per step.
-- A job that is cancelled or killed loses up to 5 seconds of unflushed output.
+- A job that is cancelled or killed loses up to 5 seconds of unflushed output. With shipping on,
+  that output reaches neither Loki nor the console.
 - Config errors before the Loki config is read (a missing `BWS_ACCESS_TOKEN`, a `bws` failure) go
   to the console only.
 - Trivy does not see the static curl or the OpenSSL inside it. Bump `CURL_VERSION` and the pinned
