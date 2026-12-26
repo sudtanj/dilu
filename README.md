@@ -220,6 +220,7 @@ Limits of `dilu-gcp-ssh`:
   are the `gocheck` job, which `build` waits for, so a new advisory blocks a release. The
   `govulncheck` version is pinned in that job's `go run ...@v1.11.0` line, which Dependabot cannot
   see: bump it by hand.
+- A command running as the same user can race the config pipe or read shipper memory and obtain
   the Loki token. Scope the Grafana token to `logs:write`.
 - `dilu-env` turns core dumps off for its own processes so a crash cannot write a token to disk.
   Your command keeps the soft core limit the job set, so core dumps of your command are unaffected.
