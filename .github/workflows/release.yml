@@ -138,7 +138,7 @@ jobs:
           # Only processes of this job's user (1001) are readable, so this covers nothing else.
           # The pattern is split so this script's own text never matches it.
           for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do
-            mapfile -d '' vars < "$f" 2>/dev/null || continue
+            mapfile -d '' vars 2>/dev/null < "$f" || continue
             for v in "${vars[@]}"; do
               [[ $v != BWS_ACCESS_TOKEN=* ]] || { echo "token visible in $f"; exit 1; }
               [[ $v != *DILU_LOKI_* && $v != *glc"_"* ]] || { echo "Loki config visible in $f"; exit 1; }
