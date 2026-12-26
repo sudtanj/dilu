@@ -22,15 +22,15 @@ func run() (code int) {
 		}
 	}()
 	if err := harden(); err != nil {
-		return report(out, newErr(classInternal, false, "process hardening failed"))
+		return report(context.Background(), out, newErr(classInternal, false, "process hardening failed"))
 	}
 	cfg, err := loadConfig(os.Getenv, os.Args[1:])
 	if err != nil {
-		return report(out, err)
+		return report(context.Background(), out, err)
 	}
 	api, ws, err := newHTTPClients(caBundle)
 	if err != nil {
-		return report(out, err)
+		return report(context.Background(), out, err)
 	}
 
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -38,6 +38,11 @@ func run() (code int) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
+		defer func() {
+			if recover() != nil {
+				cancel(errPanic)
+			}
+		}()
 		if s, ok := (<-signals).(syscall.Signal); ok {
 			cancel(signalCause(s))
 		}

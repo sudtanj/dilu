@@ -85,12 +85,12 @@ RUN set -eu; \
 COPY --chmod=0755 bin/dilu-env /out/usr/local/bin/dilu-env
 COPY --chmod=0755 bin/tail /out/usr/bin/tail
 
-# dilu-gcp-ssh: gofmt, vet, tests and govulncheck run here, so a red check fails `docker build`. The
+# dilu-gcp-ssh: gofmt, vet and tests run here, so a red check fails `docker build`. govulncheck and
+# the race run are a separate release.yml job, because a cached layer would skip them. The
 # Dockerfile is copied in because one test reads it (no -tags). The working directory keeps the repo
 # layout, so that test finds it at ../../Dockerfile.
 FROM golang:1.26-alpine3.25@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS gotest
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOFLAGS="-mod=readonly -buildvcs=false"
-RUN GOFLAGS= go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 WORKDIR /src/cmd/dilu-gcp-ssh
 COPY cmd/dilu-gcp-ssh/go.mod cmd/dilu-gcp-ssh/go.sum ./
 RUN go mod download && go mod verify
@@ -99,8 +99,7 @@ COPY cmd/dilu-gcp-ssh/ ./
 RUN set -eu; \
     [ -z "$(gofmt -l .)" ] || { gofmt -l . >&2; exit 1; }; \
     go vet ./...; \
-    go test -count=1 -timeout 180s ./...; \
-    govulncheck ./...
+    go test -count=1 -timeout 180s ./...
 
 FROM gotest AS gobuild
 RUN go build -trimpath -ldflags "-s -w" -o /out/dilu-gcp-ssh . \

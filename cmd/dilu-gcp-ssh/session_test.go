@@ -318,32 +318,42 @@ func (f *failingReader) Read(p []byte) (int, error) {
 	return 0, f.err
 }
 
+// A stdin read error must not look like EOF: a truncated script would run and could exit 0.
 func TestStdinReadError(t *testing.T) {
 	e := newEnv(t)
 	e.setStdin(&failingReader{data: []byte("before the error"), err: errors.New("disk on fire")})
 	e.sshd.behavior = e.sshd.echoStdin()
-	if code := e.run(); code != 0 {
-		t.Fatalf("exit %d, the remote's status stands\n%s", code, e.errb.String())
+	code := e.run()
+	if code == 0 {
+		t.Fatal("a stdin read error ended in exit 0")
 	}
-	if got := e.sshd.receivedStdin(); string(got) != "before the error" {
-		t.Errorf("remote stdin %q: the pipe must close after the error", got)
+	e.wantTool(code, 206)
+	if _, _, execs := e.sshd.snapshot(); execs != 1 {
+		t.Errorf("%d exec requests, want 1", execs)
 	}
-	warnings := 0
-	for _, l := range e.toolLines() {
-		if strings.HasPrefix(l, "dilu-gcp-ssh: warning:") {
-			warnings++
-		}
-	}
-	if warnings != 1 {
-		t.Errorf("%d warnings, want 1: %q", warnings, e.toolLines())
+	if len(e.g.deletes()) != 1 {
+		t.Errorf("deletes %v, want one", e.g.deletes())
 	}
 }
 
+// shortReplyWait lets a keepalive reply timeout of 15 s fire after 200 ms of real time: the injected
+// sleep returns at once, which would close the connection before any request reaches the server.
+func shortReplyWait(e *env) {
+	e.a.sleep = func(ctx context.Context, _ time.Duration) error {
+		select {
+		case <-time.After(200 * time.Millisecond):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// Three answered keepalives, each followed by a wait longer than the reply timeout: a client that
+// ignored the replies would have closed the connection by then.
 func TestKeepaliveAnswered(t *testing.T) {
 	e := newEnv(t)
-	// The reply timeout must not fire on its own here: the injected sleep would return at once and
-	// race the server's reply. Only a cancelled run ends it.
-	e.a.sleep = func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() }
+	shortReplyWait(e)
 	started, release := make(chan struct{}), make(chan struct{})
 	e.sshd.behavior = func(s *sshdSession) {
 		close(started)
@@ -353,10 +363,13 @@ func TestKeepaliveAnswered(t *testing.T) {
 	done := make(chan int, 1)
 	go func() { done <- e.run() }()
 	<-started
-	eventually(t, "a keepalive request", func() bool {
-		e.tick.tryFire(30 * time.Second)
-		return e.sshd.keepalivesSeen.Load() >= 1
-	})
+	for n := int32(1); n <= 3; n++ {
+		eventually(t, "a keepalive request", func() bool {
+			e.tick.tryFire(30 * time.Second)
+			return e.sshd.keepalivesSeen.Load() >= n
+		})
+		time.Sleep(400 * time.Millisecond)
+	}
 	close(release)
 	if code := <-done; code != 0 {
 		t.Errorf("exit %d, a quiet session with answered keepalives must survive", code)
@@ -365,16 +378,7 @@ func TestKeepaliveAnswered(t *testing.T) {
 
 func TestKeepaliveTimeout(t *testing.T) {
 	e := newEnv(t)
-	// A 200 ms real wait stands in for the 15 s reply timeout: the injected sleep returns at once and
-	// would close the connection before the request reaches the server.
-	e.a.sleep = func(ctx context.Context, _ time.Duration) error {
-		select {
-		case <-time.After(200 * time.Millisecond):
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	shortReplyWait(e)
 	e.sshd.muteKeepalive.Store(true)
 	started := make(chan struct{})
 	e.sshd.behavior = hang(started)
@@ -421,5 +425,49 @@ func TestSignalAfterStart(t *testing.T) {
 	cancel(signalCause(syscall.SIGTERM))
 	code := <-done
 	e.wantTool(code, 206)
+	eventually(t, "key deleted", func() bool { return len(e.g.deletes()) == 1 })
+}
+
+// A relay that goes silent after the SSH handshake must not hang the tool: opening the session and the
+// exec request are bounded, and the failure is an ssh error because the command never started.
+func TestSessionSetupTimeout(t *testing.T) {
+	for name, set := range map[string]func(*fakeSSHD){
+		"channel open never answered": func(s *fakeSSHD) { s.hangOpen = true },
+		"exec never answered":         func(s *fakeSSHD) { s.hangExec = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.a.sessionSetup = 200 * time.Millisecond
+			set(e.sshd)
+			begin := time.Now()
+			e.wantTool(e.run(), 204)
+			if d := time.Since(begin); d > 10*time.Second {
+				t.Errorf("took %v, the bound is 200 ms", d)
+			}
+			if n := len(e.g.deletes()); n != 1 {
+				t.Errorf("deletes %v, want one", e.g.deletes())
+			}
+		})
+	}
+}
+
+// A cancel while the session is being opened exits at once (128+N: the command never started) and
+// still deletes the key.
+func TestSignalDuringSessionSetup(t *testing.T) {
+	e := newEnv(t)
+	e.sshd.hangOpen = true
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	done := make(chan int, 1)
+	begin := time.Now()
+	go func() { done <- e.runCtx(ctx) }()
+	eventually(t, "channel open request", func() bool { return e.sshd.openSeen.Load() >= 1 })
+	cancel(signalCause(syscall.SIGTERM))
+	if code := <-done; code != 143 {
+		t.Fatalf("exit %d, want 143\n%s", code, e.errb.String())
+	}
+	if d := time.Since(begin); d > 10*time.Second {
+		t.Errorf("took %v: the cancel must not wait for the 15 s bound", d)
+	}
 	eventually(t, "key deleted", func() bool { return len(e.g.deletes()) == 1 })
 }

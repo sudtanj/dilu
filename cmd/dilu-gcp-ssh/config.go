@@ -60,14 +60,15 @@ func loadConfig(getenv func(string) string, args []string) (config, error) {
 	}
 	for _, p := range []struct {
 		name    string
+		value   string
 		pattern *regexp.Regexp
 		dst     *string
 	}{
-		{"GCP_PROJECT_ID", projectPattern, &cfg.project},
-		{"GCP_ZONE", zonePattern, &cfg.zone},
-		{"GCP_VM_NAME", vmPattern, &cfg.vm},
+		{"GCP_PROJECT_ID", getenv("GCP_PROJECT_ID"), projectPattern, &cfg.project},
+		{"GCP_ZONE", getenv("GCP_ZONE"), zonePattern, &cfg.zone},
+		{"GCP_VM_NAME", getenv("GCP_VM_NAME"), vmPattern, &cfg.vm},
 	} {
-		v := strings.TrimSpace(getenv(p.name))
+		v := strings.TrimSpace(p.value)
 		if v == "" {
 			return config{}, newErr(classUsage, false, "%s is not set", p.name)
 		}

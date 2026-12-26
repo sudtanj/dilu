@@ -191,7 +191,7 @@ URL: `{iapURL}?project={p}&port=22&zone={z}&instance={vm}&interface=nic0&newWebs
 | 0x0004 | DATA | both | tag(2) len(4) payload(len) |
 | 0x0007 | ACK | both | tag(2) ack(8) |
 
-Rules, strict only where we have evidence or where the tool itself sends: the first server frame must be 0x0001, else `tunnel`; the SID is opaque and never printed. A frame shorter than its header, or a `len` that does not match the message size, is a `tunnel` error. Received DATA up to the 64 KiB read limit is accepted (research shows 16384 as the usual size, with no live proof of a hard cap). Server ACKs and tag 0x0002 are parsed for length and otherwise ignored; unknown tags are ignored. The client sends DATA in payloads of at most 16384 bytes, and an ACK with the cumulative received payload bytes when unacked bytes exceed 32768, and every 2 s while unacked bytes exist. `tunnelConn.Read` serves a leftover buffer first; `Write` takes a mutex; `Close` is idempotent and records that the transport closed; deadline methods are no-ops.
+Rules, strict only where we have evidence or where the tool itself sends: the first server frame must be 0x0001, else `tunnel`; the SID is opaque and never printed. A frame shorter than its header, or a `len` that does not match the message size, is a `tunnel` error. Received DATA up to the 64 KiB read limit is accepted (research shows 16384 as the usual size, with no live proof of a hard cap). Server ACKs and tag 0x0002 are parsed for length and otherwise ignored; unknown tags are ignored. The client sends DATA in payloads of at most 16384 bytes, and an ACK with the cumulative received payload bytes when unacked bytes exceed 32768, and every 2 s while unacked bytes exist. `tunnelConn.Read` serves a leftover buffer first; `Write` splits into DATA frames and takes no lock (the websocket library serialises writes); ACKs go out from one separate goroutine, so `Read` never waits on a write; `Close` is idempotent and records that the transport closed; deadline methods are no-ops.
 
 | Signal | Class | Transient |
 |---|---|---|
@@ -450,7 +450,7 @@ Settled in step 8b, before any tag. The first failing run prints one of these.
 | Exec | server rejects it | `Start` error | 204, no retry | `TestExecRejected` |
 | Run | status 0..255, above 255, missing, drop | `Wait` result and transport flag | pass through, 205, 205, 206 | `TestExitStatus*`, `TestExitMissing`, `TestDropMidRunIs206` |
 | Run | keepalive timeout, relay drop | transport error | 206, delete runs | `TestRelayDropAfterStart`, `TestKeepaliveTimeout` |
-| Run | stdin read error | copy goroutine | closes remote stdin, one warning | `TestStdinReadError` |
+| Run | stdin read error | copy goroutine | closes the connection at once, exit 206 (a truncated script must not exit 0) | `TestStdinReadError` |
 | Run | cancel signal | signal context | before start: `128+N`; after: 206; delete runs | `TestSignalBeforeStart`, `TestSignalAfterStart` |
 | Cleanup | delete fails, times out, run context cancelled | status or deadline | one warning, exit code unchanged | `TestDeleteFailureIsWarning`, `TestDeleteSurvivesCancel` |
 | Panic | any bug | `recover` | fixed line, exit 207 after cleanup, no panic text | `TestPanicExit207`, `TestPanicNoLeak` |

@@ -58,6 +58,7 @@ func dialIAP(ctx context.Context, a *app, token tokenFunc) (*tunnelConn, error) 
 	tick, stop := a.newTicker(idleAckEvery)
 	go func() {
 		defer stop()
+		defer func() { a.catch(recover()) }()
 		for {
 			select {
 			case <-tc.ctx.Done():

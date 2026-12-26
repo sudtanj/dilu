@@ -110,6 +110,9 @@ func TestSourceRules(t *testing.T) {
 						t.Errorf("%s: uses %s.%s", name, pkgs[id.Name], x.Sel.Name)
 					}
 				}
+				if id, ok := x.X.(*ast.Ident); ok && isOSEnvRead(pkgs[id.Name], x.Sel.Name) && name != "main.go" {
+					t.Errorf("%s: os.%s outside main.go", name, x.Sel.Name)
+				}
 				if x.Sel.Name == "InsecureSkipVerify" {
 					t.Errorf("%s: InsecureSkipVerify", name)
 				}
@@ -118,22 +121,19 @@ func TestSourceRules(t *testing.T) {
 					t.Errorf("%s: InsecureSkipVerify", name)
 				}
 			case *ast.CallExpr:
+				if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "getenv" {
+					checkEnvArg(t, name, "getenv", x)
+					break
+				}
 				sel, ok := x.Fun.(*ast.SelectorExpr)
 				if !ok {
 					break
 				}
 				id, ok := sel.X.(*ast.Ident)
-				if !ok || pkgs[id.Name] != "os" || (sel.Sel.Name != "Getenv" && sel.Sel.Name != "LookupEnv") {
+				if !ok || !isOSEnvRead(pkgs[id.Name], sel.Sel.Name) {
 					break
 				}
-				lit, ok := x.Args[0].(*ast.BasicLit)
-				if !ok {
-					t.Errorf("%s: os.%s with a non-literal name", name, sel.Sel.Name)
-					break
-				}
-				if v, _ := strconv.Unquote(lit.Value); !allowedEnvNames[v] {
-					t.Errorf("%s: reads environment variable %s", name, lit.Value)
-				}
+				checkEnvArg(t, name, "os."+sel.Sel.Name, x)
 			}
 			return true
 		})
@@ -207,5 +207,20 @@ func TestDockerfileHasNoBuildTags(t *testing.T) {
 		if (strings.Contains(line, "go build") || strings.Contains(line, "go test")) && strings.Contains(line, "-tags") {
 			t.Errorf("Dockerfile passes -tags: %s", strings.TrimSpace(line))
 		}
+	}
+}
+
+func isOSEnvRead(pkg, sel string) bool { return pkg == "os" && (sel == "Getenv" || sel == "LookupEnv") }
+
+// checkEnvArg requires the variable name of an environment read to be a literal from the allowed set.
+func checkEnvArg(t *testing.T, file, what string, call *ast.CallExpr) {
+	t.Helper()
+	lit, ok := call.Args[0].(*ast.BasicLit)
+	if !ok {
+		t.Errorf("%s: %s with a non-literal name", file, what)
+		return
+	}
+	if v, _ := strconv.Unquote(lit.Value); !allowedEnvNames[v] {
+		t.Errorf("%s: %s reads environment variable %s", file, what, lit.Value)
 	}
 }

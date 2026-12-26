@@ -25,7 +25,9 @@ Nothing here compiles until the engineer builds the code. AC = spec acceptance c
 | `TestOutputStreamsStaySeparate`, `TestCommandArrivesUnchanged`, `TestOnlyExecIsRequested`, `TestExecRejected` | AC1 | 4 |
 | `TestHostKeyMismatch`, `TestStaleHostKeysAfterRebuild`, `TestAnyPinnedKeyMatches`, `TestOfferedAlgorithms`, `TestPropertyRandomHostKeysNeverPass` | AC7, INV6 | 4 |
 | `TestLoginUsesUsernameFromImportResponse`, `TestAuthPropagationRetry`, `TestAuthRefusedForBudget` | AC9, AC1 | 4, 5 |
-| `TestRemoteExitsEarlyWithStdinPending`, `TestStdinReadError` | edge cases | 4 |
+| `TestRemoteExitsEarlyWithStdinPending`, `TestStdinReadError` | edge cases (a read error is 206, never a clean exit) | 4 |
+| `TestSessionSetupTimeout`, `TestSignalDuringSessionSetup` | a silent relay after the handshake is bounded; a cancel in that window | 4 |
+| `TestGoroutinePanicExit207`, `TestLaterTokensScrubbed` | goroutine panics give 207 with the delete; every token is scrubbed | 5 |
 | `TestKeepaliveAnswered`, `TestKeepaliveTimeout` | AC3 (206), keepalive | 4 |
 | `TestSignalBeforeStart`, `TestSignalAfterStart` | exit-code rules for interrupts | 5 |
 | `TestHappyPath`, `TestRunsAreIndependent` | AC1 | 5 |
@@ -46,6 +48,6 @@ The engineer may change a name; then fix the test in the same commit.
 - `classUsage`, `classAuth`, `classTunnel` constants of type `class`; `toolErr` has `class`, `msg`, `transient`.
 - `retry(ctx, a, func(context.Context) error) error` measures its 60 s budget with `a.now` and sleeps with `a.sleep`. A transient `*toolErr` is retried.
 - The 15 s keepalive reply timeout waits through `a.sleep`. The 2 s idle ACK and 30 s keepalive tickers come from `a.newTicker(2*time.Second)` and `a.newTicker(30*time.Second)`.
-- A signal reaches `execute` as `context.WithCancelCause` whose cause is a `syscall.Signal` (SIGINT gives 130).
+- A signal reaches `execute` as `context.WithCancelCause` whose cause is a `signalCause` (an error type wrapping the `syscall.Signal`, because `syscall.Signal` is not an `error`; SIGINT gives 130).
 - Tests import `github.com/coder/websocket` and `golang.org/x/crypto/ssh`, which step 1 adds to `go.mod`.
 - No `gofmt` was available while writing: run `gofmt -w` once before the first push.

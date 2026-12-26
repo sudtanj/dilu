@@ -21,7 +21,7 @@ const (
 )
 
 // handshake logs in over conn as user, accepting only the pinned host keys. It closes conn on failure.
-func handshake(ctx context.Context, conn *tunnelConn, user string, signer ssh.Signer, pinned []ssh.PublicKey) (*ssh.Client, error) {
+func handshake(ctx context.Context, a *app, conn *tunnelConn, user string, signer ssh.Signer, pinned []ssh.PublicKey) (*ssh.Client, error) {
 	var mismatch atomic.Bool
 	cfg := &ssh.ClientConfig{
 		User:              user,
@@ -44,6 +44,11 @@ func handshake(ctx context.Context, conn *tunnelConn, user string, signer ssh.Si
 	}
 	done := make(chan result, 1)
 	go func() {
+		defer func() {
+			if a.catch(recover()) {
+				done <- result{err: errors.New("panic")}
+			}
+		}()
 		c, chans, reqs, err := ssh.NewClientConn(conn, "iap-relay", cfg)
 		if err != nil {
 			done <- result{err: err}
@@ -76,81 +81,100 @@ func handshake(ctx context.Context, conn *tunnelConn, user string, signer ssh.Si
 	return nil, newErr(classSSH, true, "ssh handshake failed")
 }
 
-// runCommand starts the command and waits for it. From Start on there is no retry: the return value is
-// the remote status, or a *toolErr when the status is unknown or the command never started.
-func runCommand(ctx context.Context, a *app, cl *ssh.Client, conn *tunnelConn, out *toolOut) (int, error) {
+// runCommand opens the session and runs the command. started reports whether the exec request was
+// accepted; from then on there is no retry and err is the remote's fate: the status is the return value,
+// and a *toolErr means it is unknown. Before that, a failure is a plain ssh error.
+func runCommand(ctx context.Context, a *app, cl *ssh.Client, conn *tunnelConn, out *toolOut) (status int, started bool, err error) {
+	// Closing the connection is how a cancel or a silent relay unblocks NewSession, Start and Wait.
+	watching := make(chan struct{})
+	defer close(watching)
+	go func() {
+		defer func() { a.catch(recover()) }()
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-watching:
+		}
+	}()
+	var timedOut atomic.Bool
+	setup := time.AfterFunc(a.setupTimeout(), func() {
+		timedOut.Store(true)
+		_ = conn.Close()
+	})
+	defer setup.Stop()
+
 	sess, err := cl.NewSession()
 	if err != nil {
-		return 0, newErr(classSSH, false, "ssh session could not be opened")
+		return 0, false, setupErr(&timedOut, "ssh session could not be opened")
 	}
 	sess.Stdout = out.track(a.stdout)
 	sess.Stderr = out.track(a.stderr)
 	stdin, err := sess.StdinPipe()
 	if err != nil {
-		return 0, newErr(classSSH, false, "ssh session could not be opened")
+		return 0, false, setupErr(&timedOut, "ssh session could not be opened")
 	}
 	if err := sess.Start(a.cfg.command); err != nil {
-		if conn.closed.Load() {
-			// The exec request may have been delivered before the transport dropped.
-			return 0, newErr(classLost, false, "connection lost while starting the command; remote state unknown")
+		if !timedOut.Load() && (conn.closed.Load() || ctx.Err() != nil) {
+			// The exec request was sent; a drop or a cancel may have come after the server ran it.
+			return 0, true, newErr(classLost, false, "connection lost while starting the command; remote state unknown")
 		}
-		return 0, newErr(classSSH, false, "the server refused to run the command")
+		return 0, false, setupErr(&timedOut, "the server did not accept the command")
 	}
+	setup.Stop()
 
-	// Never waited for: a stdin that does not end must not hold the run after the remote is done.
+	// Never waited for: a stdin that does not end must not hold the run after the remote is done. A read
+	// error closes the connection at once, so a truncated script cannot run to a clean exit.
 	stdinErr := make(chan error, 1)
 	go func() {
+		defer func() { a.catch(recover()) }()
 		src := &errCapture{r: a.stdin}
 		_, _ = io.Copy(stdin, src)
 		if src.err != nil {
 			stdinErr <- src.err
+			_ = conn.Close()
+			return
 		}
 		_ = stdin.Close()
 	}()
-
 	kctx, stopKeepalive := context.WithCancel(ctx)
 	defer stopKeepalive()
 	go keepalive(kctx, a, cl, conn)
 
-	waited := make(chan error, 1)
-	go func() { waited <- sess.Wait() }()
-	var werr error
-	select {
-	case werr = <-waited:
-	case <-ctx.Done():
-		_ = conn.Close()
-		<-waited
-		return 0, newErr(classLost, false, "interrupted after the command started; remote state unknown")
-	}
+	werr := sess.Wait()
 
 	select {
 	case err := <-stdinErr:
-		out.printf("warning: reading stdin failed (%s); the remote stdin was closed early", clean(err.Error(), 100))
+		return 0, true, newErr(classLost, false, "reading stdin failed (%s); the connection was closed, remote state unknown", clean(err.Error(), 100))
 	default:
 	}
 
 	var exit *ssh.ExitError
-	var missing *ssh.ExitMissingError
 	switch {
 	case werr == nil:
-		return 0, nil
+		return 0, true, nil
 	case errors.As(werr, &exit):
 		if st := exit.ExitStatus(); st >= 0 && st <= 255 {
 			out.printf("remote exit %d", st)
-			return st, nil
+			return st, true, nil
 		}
-		return 0, newErr(classStatus, false, "the remote command reported an exit status above 255")
+		return 0, true, newErr(classStatus, false, "the remote command reported an exit status outside 0-255")
 	case conn.closed.Load():
-		return 0, newErr(classLost, false, "connection lost after the command started; remote state unknown")
-	case errors.As(werr, &missing):
-		return 0, newErr(classStatus, false, "the remote command ended without an exit status")
+		return 0, true, newErr(classLost, false, "connection lost after the command started; remote state unknown")
 	}
-	return 0, newErr(classStatus, false, "the remote command ended without an exit status")
+	return 0, true, newErr(classStatus, false, "the remote command ended without an exit status")
+}
+
+func setupErr(timedOut *atomic.Bool, what string) error {
+	if timedOut.Load() {
+		return newErr(classSSH, false, "%s: no answer from the server in time", what)
+	}
+	return newErr(classSSH, false, "%s", what)
 }
 
 // keepalive asks the server for a reply every 30 s so the relay does not drop an idle session. No reply
 // within 15 s closes the connection, which ends the run as lost.
 func keepalive(ctx context.Context, a *app, cl *ssh.Client, conn *tunnelConn) {
+	defer func() { a.catch(recover()) }()
 	tick, stop := a.newTicker(keepaliveEvery)
 	defer stop()
 	for {
@@ -161,12 +185,14 @@ func keepalive(ctx context.Context, a *app, cl *ssh.Client, conn *tunnelConn) {
 		}
 		replied := make(chan struct{})
 		go func() {
+			defer func() { a.catch(recover()) }()
 			_, _, _ = cl.SendRequest("keepalive@openssh.com", true, nil)
 			close(replied)
 		}()
 		wctx, cancel := context.WithCancel(ctx)
 		late := make(chan struct{})
 		go func() {
+			defer func() { a.catch(recover()) }()
 			if a.sleep(wctx, keepaliveDeadline) == nil {
 				close(late)
 			}

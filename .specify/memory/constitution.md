@@ -176,8 +176,8 @@ A spec that needs any of these MUST first amend this section.
   from the wrapped command, fail-closed paths covered by tests, distroless final stage with no
   extra binaries, and passing verification commands.
 - CI MUST run `make lint`, `make test`, the size check and the vulnerability scan on every pull
-  request, and the Go checks (`gofmt`, `go vet`, `go test`, `govulncheck`) as part of the image
-  build. A red CI blocks merge.
+  request, and the Go checks (`gofmt`, `go vet`, `go test` in the image build; `govulncheck` and
+  `go test -race` in a release workflow job that gates the image push). A red CI blocks merge.
 
 ## Governance
 

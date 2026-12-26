@@ -291,3 +291,46 @@ func TestNoFilesWritten(t *testing.T) {
 		}
 	}
 }
+
+// A panic in a goroutine other than the main flow is recovered: the run is cancelled, the fixed
+// internal line is the only error line, the key is still deleted, and nothing leaks.
+func TestGoroutinePanicExit207(t *testing.T) {
+	e := newEnv(t)
+	started := make(chan struct{})
+	e.sshd.behavior = hang(started)
+	e.a.newTicker = func(d time.Duration) (<-chan time.Time, func()) {
+		if d == 30*time.Second {
+			panic("keepalive-canary " + canary.token)
+		}
+		return e.tick.New(d)
+	}
+	e.wantTool(e.run(), 207)
+	if got := e.errorLines()[0]; got != "dilu-gcp-ssh: error[internal]: unexpected failure" {
+		t.Errorf("line %q, want the fixed text", got)
+	}
+	if strings.Contains(e.allOutput(), "keepalive-canary") {
+		t.Error("panic value printed")
+	}
+	_, fp := e.g.importedKey()
+	eventually(t, "key deleted", func() bool { d := e.g.deletes(); return len(d) == 1 && d[0] == fp })
+}
+
+// Every token a run takes is scrubbed, not only the first one.
+func TestLaterTokensScrubbed(t *testing.T) {
+	e := newEnv(t)
+	const second = "ya29.second-canary-token-9876543210"
+	e.a.dialIAP = func(ctx context.Context, a *app, token tokenFunc) (*tunnelConn, error) {
+		e.g.mu.Lock()
+		e.g.tokenBody = `{"access_token":"` + second + `","token_type":"Bearer","expires_in":3600}`
+		e.g.mu.Unlock()
+		tok, err := token(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return nil, newErr(classTunnel, false, "relay said %s", tok)
+	}
+	e.wantTool(e.run(), 203)
+	if strings.Contains(e.allOutput(), second) {
+		t.Errorf("a later token reached the output: %q", e.errorLines())
+	}
+}

@@ -26,6 +26,11 @@ func TestGoogleMessageSanitised(t *testing.T) {
 				t.Errorf("control characters survived: %q", line)
 			}
 		}},
+		{"format and separator characters", "a\u2028b\u2029c\u202edcba\u200bz\u2066y", func(t *testing.T, line string) {
+			if strings.ContainsAny(line, "\u2028\u2029\u202e\u200b\u2066") {
+				t.Errorf("bidi, zero-width or line separator characters survived: %q", line)
+			}
+		}},
 		{"leading runner command", "::add-mask::value", func(t *testing.T, line string) {
 			if strings.Contains(line, ": ::") || strings.HasPrefix(line, "::") {
 				t.Errorf("leading :: survived: %q", line)

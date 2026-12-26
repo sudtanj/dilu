@@ -45,6 +45,9 @@ type app struct {
 
 	// budgetEnd is when pre-start retries stop; execute sets it once so all stages share one budget.
 	budgetEnd time.Time
+	// abort cancels the run with a cause; execute sets it. sessionSetup overrides the 15 s session bound.
+	abort        context.CancelCauseFunc
+	sessionSetup time.Duration
 }
 
 // retry runs fn again after a transient *toolErr until the shared budget is spent or ctx ends.
@@ -63,4 +66,28 @@ func retry(ctx context.Context, a *app, fn func(context.Context) error) error {
 			return err
 		}
 	}
+}
+
+const defaultSetupTimeout = 15 * time.Second
+
+// setupTimeout bounds opening the session and the exec request.
+func (a *app) setupTimeout() time.Duration {
+	if a.sessionSetup > 0 {
+		return a.sessionSetup
+	}
+	return defaultSetupTimeout
+}
+
+var errPanic = errors.New("panic in a goroutine")
+
+// catch is called as `defer func() { a.catch(recover()) }()` in every goroutine. It reports whether r
+// was a panic, in which case the whole run is cancelled and execute answers 207. Nothing is printed here.
+func (a *app) catch(r any) bool {
+	if r == nil {
+		return false
+	}
+	if a.abort != nil {
+		a.abort(errPanic)
+	}
+	return true
 }

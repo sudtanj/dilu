@@ -24,18 +24,28 @@ func execute(ctx context.Context, a *app) (code int) {
 			code = exitInternal
 		}
 	}()
+	ctx, abort := context.WithCancelCause(ctx)
+	defer abort(nil)
+	a.abort = abort
 	a.budgetEnd = a.now().Add(retryBudget)
 	out.addSecrets(keySecrets(a.cfg.saKey)...)
 
+	// Every token the run takes is scrubbed from the tool's lines, not only the first.
+	fetch := func(c context.Context) (string, error) {
+		tok, err := a.fetchToken(c)
+		if err == nil {
+			out.addSecrets(tok)
+		}
+		return tok, err
+	}
 	var token string
 	err := retry(ctx, a, func(c context.Context) (err error) {
-		token, err = a.fetchToken(c)
+		token, err = fetch(c)
 		return err
 	})
 	if err != nil {
 		return failEarly(ctx, out, err)
 	}
-	out.addSecrets(token)
 
 	var hostKeys []ssh.PublicKey
 	err = retry(ctx, a, func(c context.Context) (err error) {
@@ -78,11 +88,11 @@ func execute(ctx context.Context, a *app) (code int) {
 	var conn *tunnelConn
 	var client *ssh.Client
 	err = retry(ctx, a, func(c context.Context) error {
-		tc, err := a.dialIAP(c, a, a.fetchToken)
+		tc, err := a.dialIAP(c, a, fetch)
 		if err != nil {
 			return err
 		}
-		cl, err := handshake(c, tc, login.username, signer, hostKeys)
+		cl, err := handshake(c, a, tc, login.username, signer, hostKeys)
 		if err != nil {
 			return err
 		}
@@ -94,12 +104,17 @@ func execute(ctx context.Context, a *app) (code int) {
 	}
 	defer client.Close()
 
-	status, err := runCommand(ctx, a, client, conn, out)
-	if err != nil {
-		return report(out, err)
+	status, started, err := runCommand(ctx, a, client, conn, out)
+	switch {
+	case err != nil && !started:
+		return failEarly(ctx, out, err)
+	case err != nil || panicked(ctx):
+		return report(ctx, out, err)
 	}
 	return status
 }
+
+func panicked(ctx context.Context) bool { return context.Cause(ctx) == errPanic }
 
 // failEarly reports an error from before the command started. An interrupt that arrived by then exits
 // 128+N; after the start it is exit 206 like any other lost run.
@@ -108,13 +123,14 @@ func failEarly(ctx context.Context, out *toolOut, err error) int {
 		out.printf("interrupted")
 		return 128 + int(sig)
 	}
-	return report(out, err)
+	return report(ctx, out, err)
 }
 
-// report prints the one error line for err and returns its exit code.
-func report(out *toolOut, err error) int {
+// report prints the one error line for err and returns its exit code. A panic in any goroutine
+// wins: it prints the fixed internal line and exits 207.
+func report(ctx context.Context, out *toolOut, err error) int {
 	var te *toolErr
-	if !errors.As(err, &te) {
+	if panicked(ctx) || !errors.As(err, &te) {
 		te = newErr(classInternal, false, "unexpected failure")
 	}
 	out.printf("error[%s]: %s", te.class, te.msg)

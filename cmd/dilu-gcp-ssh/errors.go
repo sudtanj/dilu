@@ -76,12 +76,13 @@ var jwtLike = regexp.MustCompile(`[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-
 // OS Login names a service account user sa_ plus a unique ID; an error message can carry one back.
 var osLoginUser = regexp.MustCompile(`\bsa_[A-Za-z0-9_]+`)
 
-// clean makes text from a remote service safe for one tool line: no JWTs, no control characters
-// (so no newlines), no leading "::" (a runner command), at most limit characters.
+// clean makes text from a remote service safe for one tool line: no JWTs or OS Login user names, no
+// control, format (bidi overrides, zero-width) or line-separator characters, no leading "::" (a runner
+// command), at most limit characters.
 func clean(s string, limit int) string {
 	s = osLoginUser.ReplaceAllString(jwtLike.ReplaceAllString(s, "***"), "***")
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return ' '
 		}
 		return r

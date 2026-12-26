@@ -34,6 +34,9 @@ type fakeSSHD struct {
 
 	behavior       execBehavior
 	rejectExec     bool
+	hangOpen       bool // never answer a channel-open request
+	hangExec       bool // never answer an exec request
+	openSeen       atomic.Int32
 	muteKeepalive  atomic.Bool
 	keepalivesSeen atomic.Int32
 
@@ -144,6 +147,10 @@ func (s *fakeSSHD) serve(raw net.Conn) {
 		}
 	}()
 	for nc := range chans {
+		if s.hangOpen {
+			s.openSeen.Add(1)
+			continue
+		}
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.UnknownChannelType, "no")
 			continue
@@ -163,6 +170,9 @@ func (s *fakeSSHD) session(sc *ssh.ServerConn, raw net.Conn, ch ssh.Channel, req
 			s.otherReqs = append(s.otherReqs, r.Type)
 			s.mu.Unlock()
 			_ = r.Reply(false, nil)
+			continue
+		}
+		if s.hangExec {
 			continue
 		}
 		if s.rejectExec {

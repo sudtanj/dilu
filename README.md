@@ -164,6 +164,8 @@ Limits of `dilu-gcp-ssh`:
 
 - There is no reconnect. A dropped relay after the command started is exit 206 and the remote state
   is unknown, so the remote script must be safe to run twice.
+- A stdin read error closes the connection at once and exits 206, so a truncated script cannot run to
+  a clean exit 0.
 - Decide success by exit 0 alone. A remote script can exit with 200 to 207, 64 to 78 (which
   `dilu-env` also uses) or 255, so those codes are ambiguous.
 - Remote output and status are as trustworthy as the VM. A compromised VM can print a fake
@@ -214,8 +216,9 @@ Limits of `dilu-gcp-ssh`:
   apk versions in the Dockerfile on security releases.
 - Trivy does not scan the golang build image. Bump its digest, the three Go modules in
   `cmd/dilu-gcp-ssh/go.mod` and the `govulncheck` version in the Dockerfile by hand or through
-  Dependabot, and on Go security releases. A red Go test, `go vet`, `gofmt` or `govulncheck` fails
-  the `Build` step: read the `gotest` RUN output.
+  Dependabot, and on Go security releases. A red `gofmt`, `go vet` or Go test fails the `Build` step:
+  read the `gotest` RUN output. `govulncheck` and a `-race` test run are the `gocheck` job, which
+  `build` waits for, so a new advisory blocks a release.
 - A command running as the same user can race the config pipe or read shipper memory and obtain
   the Loki token. Scope the Grafana token to `logs:write`.
 - `dilu-env` turns core dumps off for its own processes so a crash cannot write a token to disk.
@@ -234,8 +237,9 @@ make check-curl       # curl lists only http and https, with OpenSSL
 make check-tls        # the image's curl gets HTTP 200 from https://github.com
 ```
 
-`make image` also runs the Go checks for `dilu-gcp-ssh` (`gofmt`, `go vet`, `go test`, `govulncheck`)
-in a build stage, so a Go failure fails the build. There is no separate `make` target for them.
+`make image` also runs the Go checks for `dilu-gcp-ssh` (`gofmt`, `go vet`, `go test`)
+in a build stage, so a Go failure fails the build. `govulncheck` and `go test -race` run in the
+`gocheck` job of the release workflow. There is no separate `make` target for them.
 
 The release workflow (`.github/workflows/release.yml`) runs the same targets, scans the image with
 Trivy, and on pushes to `main` or `v*.*.*` tags pushes to Docker Hub and runs a smoke job inside
