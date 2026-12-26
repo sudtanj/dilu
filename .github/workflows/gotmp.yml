@@ -1,0 +1,29 @@
+# Throwaway: formats, tidies, vets and tests the Go module, then pushes the result. Deleted before merge.
+name: gotmp
+on:
+  push:
+    branches: [gcp-ssh-ci]
+permissions:
+  contents: write
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: gofmt and go mod tidy
+        run: |
+          img=golang:1.26-alpine3.25@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe
+          docker run --rm -v "$PWD:/w" -w /w/cmd/dilu-gcp-ssh -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath \
+            -e CGO_ENABLED=0 -e GOTOOLCHAIN=local -e GOPROXY=https://proxy.golang.org "$img" sh -c 'gofmt -l . ; gofmt -w . && go mod tidy && cat go.mod'
+          sudo chown -R "$(id -u):$(id -g)" .
+          git status --short
+          git config user.name gotmp
+          git config user.email gotmp@example.invalid
+          if [ -n "$(git status --porcelain)" ]; then git add -A cmd && git commit -q -m "gotmp: gofmt and go mod tidy" && git push origin HEAD:gcp-ssh-ci; fi
+      - name: vet and test
+        run: |
+          img=golang:1.26-alpine3.25@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe
+          docker run --rm -v "$PWD:/w" -w /w/cmd/dilu-gcp-ssh -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath \
+            -e CGO_ENABLED=0 -e GOTOOLCHAIN=local -e GOPROXY=https://proxy.golang.org -e GOFLAGS=-mod=readonly "$img" \
+            sh -c 'go vet ./... && go test -count=1 -timeout 180s ./...'
