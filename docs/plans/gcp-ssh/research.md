@@ -1,5 +1,7 @@
 # dilu-gcp-ssh: research (2026-12-26)
 
+Revision 2 (2026-12-26): the plan overrides this file where they differ. Host keys: ed25519 only. The relay dial always sends `newWebsocket=True` (no fallback). OS Login user is the service account email only (no `client_id` form). Server DATA is accepted up to 64 KiB and server ACKs are ignored. Key expiry is 5 minutes.
+
 Source strength: A = Google docs or Google SDK source (read via mirrors: iith old copy, twistedpair/google-cloud-sdk newer copy); B = third-party Go code or write-up; C = forum or issue. Nothing was built or run.
 
 ## 0. Environment
