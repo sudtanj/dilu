@@ -619,6 +619,20 @@ body_of() {
 	return 1
 }
 
+# shipped STREAM: entries, plus so = the shipped lines of that stream joined by newlines. With shipping on
+# the console never shows command output, so tests read it here.
+shipped() {
+	entries "$1"
+	so=''
+	local t
+	for t in "${etx[@]}"; do so+=$t$'\n'; done
+	so=${so%$'\n'}
+}
+
+# The line dilu-env prints before the command starts when shipping is on, without a run id and up to one.
+ptr='dilu-env: output goes to Grafana Loki only: {job="dilu"}'
+ptr_id='dilu-env: output goes to Grafana Loki only: {job="dilu",run_id="'
+
 # argv_pair FILE A B: succeed when the recorded argv has A immediately followed by B.
 argv_pair() {
 	local -a av=()
@@ -717,12 +731,14 @@ loki_bad TOKEN 'glc_a$b' 'with a dollar sign'
 
 sec="DILU_LOKI_URL=$LOKI_URL DILU_LOKI_USER=0 DILU_LOKI_TOKEN=x" ship_run -- bash -c 'echo ran'
 ncalls
-[[ $code == 0 && $out == *ran* && $calls -ge 1 ]]
+shipped stdout
+[[ $code == 0 && $out != *ran* && $so == ran && $calls -ge 1 ]]
 ck $? "AC3: user 0 with a one-character token is accepted and ships"
 
 sec="DILU_LOKI_URL=https://a-b.c-d.grafana.net/loki/api/v1/push DILU_LOKI_USER=1 DILU_LOKI_TOKEN=A.b_c~d+e/f=g-h" ship_run -- bash -c 'echo ran'
 ncalls
-[[ $code == 0 && $out == *ran* && $calls -ge 1 ]]
+shipped stdout
+[[ $code == 0 && $out != *ran* && $so == ran && $calls -ge 1 ]]
 ck $? "AC3: multi-label host and every allowed token character are accepted"
 
 # --- AC4: the keys load, never reach the command ---
@@ -730,16 +746,19 @@ env_cmd='echo "v:${DILU_LOKI_URL-unset}:${DILU_LOKI_USER-unset}:${DILU_LOKI_TOKE
 export -p | while IFS= read -r l; do [[ $l == *DILU_LOKI* || $l == *DILU_SHIP* ]] && echo "LEAK:$l"; done; true'
 ship_run -- bash -c "$env_cmd"
 ncalls
-[[ $code == 0 && $out == 'v:unset:unset:unset:unset:unset'* && $out != *LEAK* && $calls -ge 1 ]]
+shipped stdout
+[[ $code == 0 && $so == 'v:unset:unset:unset:unset:unset'* && $so != *LEAK* && $out != *'v:unset'* && $calls -ge 1 ]]
 ck $? "AC4: command env holds no DILU_LOKI_* or DILU_SHIP, LC_ALL untouched, shipping on"
 
 ship_run LC_ALL=C.UTF-8 -- bash -c "$env_cmd"
-[[ $code == 0 && $out == 'v:unset:unset:unset:unset:C.UTF-8'* && $out != *LEAK* ]]
+shipped stdout
+[[ $code == 0 && $so == 'v:unset:unset:unset:unset:C.UTF-8'* && $so != *LEAK* ]]
 ck $? "AC4: LC_ALL exported by the job reaches the command unchanged"
 
 ship_run DILU_LOKI_URL=https://evil.grafana.net/loki/api/v1/push DILU_LOKI_USER=1 DILU_LOKI_TOKEN=evil-token -- bash -c "$env_cmd"
 rd cfg "$prefix.1.config"
-[[ $code == 0 && $out == 'v:unset:unset:unset:unset:unset'* && $cfg == *"$LOKI_URL"* && $cfg != *evil* ]]
+shipped stdout
+[[ $code == 0 && $so == 'v:unset:unset:unset:unset:unset'* && $cfg == *"$LOKI_URL"* && $cfg != *evil* ]]
 ck $? "AC4: job-supplied DILU_LOKI_* is ignored, Bitwarden's values are used"
 
 sec=DB_PASS=$SECRET1 ship_run DILU_LOKI_URL="$LOKI_URL" DILU_LOKI_USER="$LOKI_USER" DILU_LOKI_TOKEN="$LOKI_TOKEN" -- bash -c "$env_cmd"
@@ -750,7 +769,8 @@ ck $? "AC4: Loki keys only in the job environment do not turn shipping on"
 ship_run DILU_KEYS=DB_PASS "EXPECT=$SECRET1" -- bash -c '[[ $DB_PASS == "$EXPECT" ]] && echo match; echo "api:${API_KEY-unset}"'
 ncalls
 rd cfg "$prefix.1.config"
-[[ $code == 0 && $out == match$'\n'api:unset* && $calls -ge 1 && $cfg == *"$LOKI_URL"* ]]
+shipped stdout
+[[ $code == 0 && $out != *match* && $so == match$'\n'api:unset* && $calls -ge 1 && $cfg == *"$LOKI_URL"* ]]
 ck $? "AC4: DILU_KEYS=DB_PASS still loads the Loki keys and the command sees DB_PASS only"
 
 ship_run -- bash -c 'echo ran'
@@ -763,11 +783,13 @@ ck $? "AC4: DILU_OTHER is still skipped with a warning"
 
 ship_run DILU_KEYS=DILU_LOKI_TOKEN -- bash -c "$env_cmd"
 ncalls
-[[ $code == 0 && $out == 'v:unset:unset:unset:unset:unset'* && $out != *LEAK* && $calls -ge 1 ]]
+shipped stdout
+[[ $code == 0 && $so == 'v:unset:unset:unset:unset:unset'* && $so != *LEAK* && $calls -ge 1 ]]
 ck $? "AC4: DILU_KEYS=DILU_LOKI_TOKEN keeps the token out of the command and ships"
 
 ship_run "DILU_KEYS=DILU_LOKI_URL,DILU_LOKI_USER DILU_LOKI_TOKEN DB_PASS" -- bash -c "$env_cmd"
-[[ $code == 0 && $out == 'v:unset:unset:unset:unset:unset'* && $out != *LEAK* ]]
+shipped stdout
+[[ $code == 0 && $so == 'v:unset:unset:unset:unset:unset'* && $so != *LEAK* ]]
 ck $? "AC4: all three Loki keys listed in DILU_KEYS stay out of the command"
 
 sec=DB_PASS=$SECRET1 ship_run DILU_KEYS=DB_PASS -- bash -c 'echo ran'
@@ -790,11 +812,13 @@ got=$(
 )
 [[ $got == "core:1234 dc:unset" ]]
 out=$got ck $? "AC4: the command sees the job's soft core limit and no DILU_CORE"
+prefix=$ship_root/dilu-core-$$
 got=$(
 	ulimit -Sc 1234
-	clean_env PATH="$PATH" BWS_ACCESS_TOKEN=tok DILU_CORE=7 FAKE_BWS_SECRETS="$loki_keys" FAKE_CURL_DIR_PREFIX="$ship_root/dilu-core-$$" dilu-env bash -c "$core_cmd" 2>&1
+	clean_env PATH="$PATH" BWS_ACCESS_TOKEN=tok DILU_CORE=7 FAKE_BWS_SECRETS="$loki_keys" FAKE_CURL_DIR_PREFIX="$prefix" dilu-env bash -c "$core_cmd" 2>&1
 )
-[[ $got == "core:1234 dc:unset"* ]]
+shipped stdout
+[[ $so == "core:1234 dc:unset" && $got != *core:* ]]
 out=$got ck $? "AC4: a job-supplied DILU_CORE is ignored, and shipping keeps the limit"
 
 # --- AC5: how curl is called ---
@@ -861,7 +885,8 @@ done
 echo "scan-done leak=$leak saw=$saw scanned>2=$((n > 2))"'
 for dk in '' DB_PASS DILU_LOKI_TOKEN; do
 	ship_run "DILU_KEYS=$dk" -- bash -c "$scan_head"$'\n'"$scan_body"
-	[[ $code == 0 && $out != *LEAK* && $out == *ppid-readable* && $out == *'scan-done leak=0 saw=1 scanned>2=1'* ]]
+	shipped stdout
+	[[ $code == 0 && $so != *LEAK* && $so == *ppid-readable* && $so == *'scan-done leak=0 saw=1 scanned>2=1'* ]]
 	ck $? "AC6: /proc environ and cmdline hold no DILU_LOKI_ name or token, no fd 8 (DILU_KEYS='$dk')"
 done
 
@@ -871,21 +896,24 @@ gather
 entries stdout
 o_e=${etx[0]-none}
 entries stderr
-[[ $code == 0 && $out == *'pre *** post'* && $out == *'x ***'* && $out != *"$SECRET1"* && $out != *"$SECRET2"* ]]
-ck $? "AC7: single-line secrets on stdout and stderr print *** on the console"
+[[ $code == 0 && $out != *post* && $out != *'x ***'* && $out != *"$SECRET1"* && $out != *"$SECRET2"* ]]
+ck $? "AC7: with shipping on, single-line secret lines stay off the console, masked or not"
 [[ $allb != *"$SECRET1"* && $allb != *"$SECRET2"* && $alla != *"$SECRET1"* && $o_e == 'pre *** post' && ${etx[0]-none} == 'x ***' ]]
 ck $? "AC7: single-line secrets are *** in the stdout and stderr bodies and in no argv"
 
 sec="ML=line-one-AAAA\nline-two-BBBB $loki_keys" ship_run FAKE_BWS_ESCAPES=1 -- bash -c 'echo "a:line-one-AAAA"; echo "b:line-two-BBBB" >&2'
 gather
-[[ $code == 0 && $out == *'a:***'* && $out == *'b:***'* && $out != *line-one-AAAA* && $out != *line-two-BBBB* && $allb != *line-one-AAAA* && $allb != *line-two-BBBB* ]]
-ck $? "AC7: each line of a multi-line secret is masked on the console and in the bodies"
+shipped stdout
+o_e=${etx[0]-none}
+shipped stderr
+[[ $code == 0 && $out != *'a:'* && $out != *'b:'* && $out != *line-one-AAAA* && $out != *line-two-BBBB* && $o_e == 'a:***' && ${etx[0]-none} == 'b:***' && $allb != *line-one-AAAA* && $allb != *line-two-BBBB* ]]
+ck $? "AC7: each line of a multi-line secret is masked in the bodies and absent from the console"
 
 ship_run GITHUB_ACTIONS=true -- bash -c 'echo "t1=glc_Tok3nValueABC"; echo "t2=glc_Tok3nValueABC" >&2'
 gather
 entries stdout
-[[ $code == 0 && $out == *'t1=***'* && $out == *'t2=***'* && $out == *"::add-mask::$LOKI_TOKEN"* && $allb != *"$LOKI_TOKEN"* && $alla != *"$LOKI_TOKEN"* && ${etx[0]-none} == 't1=***' ]]
-ck $? "AC7: the Loki token is masked on the console and in bodies, and GitHub gets ::add-mask:: for it"
+[[ $code == 0 && $out != *t1=* && $out != *t2=* && $out == *"::add-mask::$LOKI_TOKEN"* && $allb != *"$LOKI_TOKEN"* && $alla != *"$LOKI_TOKEN"* && ${etx[0]-none} == 't1=***' ]]
+ck $? "AC7: the Loki token is masked in bodies, off the console, and GitHub gets ::add-mask:: for it"
 
 pad131070=$(printf '%131070s' '')
 pad131070=${pad131070// /a}
@@ -893,9 +921,8 @@ pad131070=${pad131070// /a}
 ship_run -- bash -c 'pad=$(printf "%131070s" ""); pad=${pad// /a}; printf "%s%s\n" "$pad" "$DB_PASS"'
 gather
 entries stdout
-first=${out%%$'\n'*}
-[[ $code == 0 && $first == "${pad131070}***" ]]
-ck $? "AC7: a secret straddling byte 131072 is masked on the console"
+[[ $code == 0 && ${#out} -lt 500 && $out != *aaaa* && $out != *s3cr3t* ]]
+ck $? "AC7: a secret straddling byte 131072 never reaches the console"
 [[ $allb != *"$SECRET1"* && $allb != *s3cr3t* && ${etx[0]-none} == "${pad131070}**"' [truncated]' ]]
 ck $? "AC7: a secret straddling byte 131072 is masked before the cut in the body"
 
@@ -903,8 +930,8 @@ ck $? "AC7: a secret straddling byte 131072 is masked before the cut in the body
 ship_run -- bash -c 'printf "%s" "${DB_PASS:0:8}"; s=$SECONDS; while ((SECONDS - s < 7)); do :; done; printf "%s\n" "${DB_PASS:8}"'
 gather
 entries stdout
-[[ $code == 0 && $out == '***'* && $out != *"$SECRET1"* && $out != *s3cr3t* && $allb != *s3cr3t* && $allb != *value-one* && ${etx[0]-none} == '***' ]]
-ck $? "AC7: a secret split across a read timeout is masked on the console and in the body"
+[[ $code == 0 && $out != *'***'* && $out != *"$SECRET1"* && $out != *s3cr3t* && $allb != *s3cr3t* && $allb != *value-one* && ${etx[0]-none} == '***' ]]
+ck $? "AC7: a secret split across a read timeout is masked in the body and absent from the console"
 
 # A skipped secret's name holds a loaded secret's value, so the warning on the dilu stream needs the mask.
 sec="lower_abcdefgh=zzzz9999 DB_PASS=abcdefgh $loki_keys" ship_run -- bash -c 'echo ran'
@@ -1005,14 +1032,14 @@ off_out=$out
 [[ $shipped_code == 3 && $last == 'dilu-env: command exited with status 3' && ${etx[0]-none} == *'skipping secret LD_PRELOAD: reserved name'* ]]
 ck $? "AC10: the load warning and the final status line ship on the dilu stream, in that order"
 out=$shipped_out code=$shipped_code
-[[ $shipped_out == "$off_out"$'\n''dilu-env: command exited with status 3' ]]
-ck $? "AC10: console equals today's output plus the final line on stderr"
+[[ $off_out == *$'\n'out && $shipped_out == "${off_out%$'\n'out}"$'\n'"$ptr"$'\n''dilu-env: command exited with status 3' ]]
+ck $? "AC10: console equals today's output minus the command's line, plus the pointer and the final line"
 
 ship_run -- bash -c 'echo out'
 entries dilu
 lastx
-[[ $code == 0 && $lt == 'dilu-env: command exited with status 0' && $out == *$'out\ndilu-env: command exited with status 0' ]]
-ck $? "AC10: the final line is shipped and printed for a command that exits 0"
+[[ $code == 0 && $lt == 'dilu-env: command exited with status 0' && $out == "$ptr"$'\n''dilu-env: command exited with status 0' ]]
+ck $? "AC10: the final line is shipped and printed for a command that exits 0, after the pointer and nothing else"
 
 # --- AC11: every push succeeds ---
 ship_run -- bash -c 'echo a; echo b >&2'
@@ -1032,7 +1059,7 @@ fail_case() {
 		rd m "$marker"
 		local want_code=69 want_status=0
 		if ((n != 0)); then want_code=$n want_status=$n; fi
-		[[ $code == "$want_code" && $out == *hello* && $out == *"dilu-env: loki push failed: $want"* && $out == *"dilu-env: command exited with status $want_status"* && ${#m} == 1 ]] &&
+		[[ $code == "$want_code" && $out != *hello* && $out == *"dilu-env: loki push failed: $want"* && $out == *"dilu-env: command exited with status $want_status"* && ${#m} == 1 ]] &&
 			[[ $out != *"$LOKI_TOKEN"* && $out != *"$LOKI_USER"* && $out != *"$LOKI_URL"* ]]
 		ck $? "AC12: push result '$1', command exit $n: exit $want_code, '$want' reported, command ran once, final line status $want_status"
 	done
@@ -1043,7 +1070,7 @@ fail_case exit:7 'curl exit 7'
 fail_case exit:127 'curl exit 127'
 
 ship_run FAKE_CURL_CODES=abc -- bash -c 'echo hello'
-[[ $code == 69 && $out == *hello* && $out == *'dilu-env: loki push failed: curl exit'* && $out != *abc* && $out == *'status 0'* ]]
+[[ $code == 69 && $out != *hello* && $out == *'dilu-env: loki push failed: curl exit'* && $out != *abc* && $out == *'status 0'* ]]
 ck $? "AC12: a response that is not a three-digit status is a failed push, the body text is not printed"
 
 ship_run FAKE_CURL_CODES='400 204' -- bash -c 'echo err >&2'
@@ -1054,8 +1081,8 @@ ck $? "AC12: a failed stderr push alone fails a command that exited 0 with 69"
 # shellcheck disable=SC2016
 ship_run FAKE_CURL_CODES=400 -- bash -c 'pad=$(printf "%60s" ""); for ((i = 1; i <= 8800; i++)); do printf "L%06d %s\n" "$i" "$pad"; done'
 ncalls
-[[ $code == 69 && $calls == 2 && $out == *'L008800 '* && $out == *'L000001 '* ]]
-ck $? "AC12: after a failed push the stream stops shipping (2 calls) and the console keeps every line"
+[[ $code == 69 && $calls == 2 && $out != *L0* && $out == *'loki push failed: HTTP 400'* ]]
+ck $? "AC12: after a failed push the stream stops shipping (2 calls) and the rest is dropped, not printed"
 
 ship_run -- bash -c 'exit 199'
 [[ $code == 199 && $out == *'dilu-env: command exited with status 199' ]]
@@ -1117,8 +1144,8 @@ ck $? "AC15: no output pushes only the dilu stream"
 
 ship_run -- bash -c 'printf x'
 entries stdout
-[[ $code == 0 && ${#etx[@]} == 1 && ${etx[0]} == x && $out == x$'\n'* ]]
-ck $? "AC15: x without a trailing newline ships the line x"
+[[ $code == 0 && ${#etx[@]} == 1 && ${etx[0]} == x && $out == "$ptr"$'\n''dilu-env: command exited with status 0' ]]
+ck $? "AC15: x without a trailing newline ships the line x and is not printed"
 
 ship_run -- bash -c 'printf "a\nx"'
 entries stdout
@@ -1157,9 +1184,8 @@ for lcv in '' C.UTF-8; do
 	# shellcheck disable=SC2016
 	ship_run "${lc[@]}" -- bash -c 'pad=$(printf "%131073s" ""); printf "%s\n" "${pad// /a}"'
 	entries stdout
-	first=${out%%$'\n'*}
-	[[ $code == 0 && ${#etx[@]} == 1 && ${etx[0]} == "$pad131072"' [truncated]' && ${#first} == 131073 ]]
-	ck $? "AC16: a 131073 byte line ships 131072 bytes plus [truncated], the console shows all ($tag)"
+	[[ $code == 0 && ${#etx[@]} == 1 && ${etx[0]} == "$pad131072"' [truncated]' && ${#out} -lt 500 ]]
+	ck $? "AC16: a 131073 byte line ships 131072 bytes plus [truncated], the console shows none of it ($tag)"
 
 	# shellcheck disable=SC2016
 	ship_run "${lc[@]}" -- bash -c 'pad=$(printf "%131071s" ""); printf "%s\xc3\xa9\n" "${pad// /a}"'
@@ -1189,7 +1215,7 @@ for lcv in '' C.UTF-8; do
 		[[ ${etx[i]-none} == "${esc_want[i]}" ]] || problems+=" line$((i + 1)):'${etx[i]-none}'"
 	done
 	[[ ${etx[9]-none} == 'a\rb' || ${etx[9]-none} == 'a\u000db' ]] || problems+=" line10:'${etx[9]-none}'"
-	[[ $code == 0 && $out == *$'caf\xc3\xa9'* && $out == *$'\xff'* ]] || problems+=" console"
+	[[ $code == 0 && $out != *$'caf\xc3\xa9'* && $out != *$'\xff'* && $out == "$ptr"$'\n''dilu-env: command exited with status 0' ]] || problems+=" console"
 	[[ -z $problems ]]
 	out=$problems ck $? "AC17: quote, backslash, tab, 0x01, ESC, é, 0xFF, é+0xFF, emoji and CR escape exactly (LC_ALL='$lcv')"
 done
@@ -1223,8 +1249,8 @@ for ((i = 1; i <= calls; i++)); do
 	rd b "$prefix.$i.body"
 	if ((${#b} > biggest)); then biggest=${#b}; fi
 done
-[[ $code == 0 && $out == "${exp}dilu-env: command exited with status 0" ]]
-ck $? "AC18: 2 MiB of output reaches the console complete"
+[[ $code == 0 && $out == "$ptr"$'\n''dilu-env: command exited with status 0' ]]
+ck $? "AC18: 2 MiB of output stays off the console"
 [[ $nb -ge 7 && $biggest -le 1048576 ]]
 out="bodies=$nb biggest=$biggest" ck $? "AC18: the stdout stream takes at least 7 pushes, every body at most 1 MiB"
 [[ $joined == "$exp" ]]
@@ -1236,10 +1262,11 @@ ship_run -- bash -c 'echo first; t0=$EPOCHSECONDS
 while [[ ! -s $FAKE_CURL_DIR_PREFIX.1.body ]]; do if ((EPOCHSECONDS - t0 > 30)); then echo TIMEOUT; exit 9; fi; done
 echo "waited=$((EPOCHSECONDS - t0))"'
 rd b1 "$prefix.1.body"
-waited=${out#*waited=}
+shipped stdout
+waited=${so#*waited=}
 waited=${waited%%$'\n'*}
 # EPOCHSECONDS counts whole seconds, so a push at 5.0 s can read as 6.
-[[ $code == 0 && $out != *TIMEOUT* && $waited =~ ^[0-9]+$ && $waited -le 6 && $b1 == *'"first"]]'* ]]
+[[ $code == 0 && $so != *TIMEOUT* && $out != *waited* && $waited =~ ^[0-9]+$ && $waited -le 6 && $b1 == *'"first"]]'* ]]
 ck $? "AC19: a printed line is pushed within 5 seconds while the command still runs (waited=$waited)"
 
 # --- AC20: run mode fails closed ---
@@ -1266,7 +1293,8 @@ ck $? "AC20: an empty URL line exits 70"
 
 ship_run DILU_SHIP=1 -- --dilu-run bash -c 'echo "ran ship=${DILU_SHIP-unset}"; [[ -e /dev/fd/8 ]] && echo fd8-open; true' 8< <(printf '%s\n' "$LOKI_URL" "$LOKI_USER" "$LOKI_TOKEN")
 ncalls
-[[ $code == 0 && $out == *'ran ship=unset'* && $out != *fd8-open* && $calls -ge 1 ]]
+shipped stdout
+[[ $code == 0 && $so == 'ran ship=unset' && $out != *'ran ship'* && $calls -ge 1 ]]
 ck $? "AC20: three good lines on fd 8 ship, and the command sees no DILU_SHIP and no fd 8"
 
 sec=DB_PASS=$SECRET1 ship_run DILU_SHIP=1 -- bash -c 'echo "ship=${DILU_SHIP-unset}"'
@@ -1276,7 +1304,8 @@ ck $? "AC20: a job-exported DILU_SHIP=1 with no Loki keys runs the command with 
 
 ship_run DILU_SHIP=1 -- bash -c 'echo "ship=${DILU_SHIP-unset}"'
 ncalls
-[[ $code == 0 && $out == 'ship=unset'* && $calls -ge 1 ]]
+shipped stdout
+[[ $code == 0 && $so == 'ship=unset' && $out != *ship=* && $calls -ge 1 ]]
 ck $? "AC20: a job-exported DILU_SHIP=1 with the keys present still ships and hides the signal"
 
 # --- AC21: the per-stream cap ---
@@ -1284,8 +1313,6 @@ ck $? "AC20: a job-exported DILU_SHIP=1 with the keys present still ships and hi
 ship_n=$((ship_n + 1))
 prefix=$ship_root/dilu-t$$-$ship_n
 printf '%s\n' "DB_PASS=$SECRET1 $loki_keys" >"$prefix.secrets"
-exp=''
-for ((i = 1; i <= 8800; i++)); do printf -v line 'L%06d %60s\n' "$i" ''; exp+=$line; done
 # shellcheck disable=SC2016
 out=$(clean_env PATH="$PATH" BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS_FILE=$prefix.secrets" "FAKE_CURL_DIR_PREFIX=$prefix" "$CAPPED" \
 	bash -c 'pad=$(printf "%60s" ""); for ((i = 1; i <= 8800; i++)); do printf "L%06d %s\n" "$i" "$pad"; done' 2>&1)
@@ -1302,12 +1329,50 @@ for t in "${etx[@]}"; do
 		dropped_n=${dropped_n%% *}
 	fi
 done
-[[ $code == 0 && $out == "${exp}dilu-env: command exited with status 0" ]]
-ck $? "AC21: past the cap the console still shows every line and the step exits 0"
+[[ $code == 0 && $out == "$ptr"$'\n''dilu-env: command exited with status 0' ]]
+ck $? "AC21: past the cap the console stays free of command output and the step exits 0"
 [[ $shipped -gt 100000 && $shipped -le 262144 ]]
 out="shipped=$shipped" ck $? "AC21: the stdout stream ships about the cap (256 KiB here) and no more"
 [[ $dropped_lines == 1 && $dropped_n =~ ^[0-9]+$ && $dropped_n -gt 100000 && $dropped_n -lt 610000 ]]
 out="lines=$dropped_lines n=$dropped_n" ck $? "AC21: one dilu line reports the dropped byte count"
+
+# --- AC22: with shipping on, command output goes to Loki only ---
+# The pointer line names the stream to query; run_id appears only when the run id is all digits.
+ship_run -- bash -c 'echo to-out; echo to-err >&2'
+shipped stdout
+o_e=$so
+shipped stderr
+[[ $code == 0 && $out == "$ptr"$'\n''dilu-env: command exited with status 0' && $o_e == to-out && $so == to-err ]]
+ck $? "AC22: stdout and stderr lines are off the console and in their bodies, the pointer has no run_id"
+
+ship_run GITHUB_RUN_ID=123 -- bash -c 'echo to-out; echo to-err >&2'
+[[ $code == 0 && $out == "${ptr_id}123\"}"$'\n''dilu-env: command exited with status 0' ]]
+ck $? "AC22: a digit GITHUB_RUN_ID puts run_id in the pointer"
+
+ship_run CI_PIPELINE_ID=456 -- bash -c 'echo to-out'
+[[ $code == 0 && $out == "${ptr_id}456\"}"$'\n''dilu-env: command exited with status 0' ]]
+ck $? "AC22: CI_PIPELINE_ID is the fallback run id"
+
+ship_run GITHUB_RUN_ID= CI_PIPELINE_ID=456 -- bash -c 'echo to-out'
+[[ $code == 0 && $out == "${ptr_id}456\"}"$'\n''dilu-env: command exited with status 0' ]]
+ck $? "AC22: an empty GITHUB_RUN_ID falls back to CI_PIPELINE_ID"
+
+for bad_id in abc 12a '1 2' '12"}x' '-5'; do
+	ship_run "GITHUB_RUN_ID=$bad_id" -- bash -c 'echo to-out'
+	[[ $code == 0 && $out == "$ptr"$'\n''dilu-env: command exited with status 0' ]]
+	ck $? "AC22: GITHUB_RUN_ID='$bad_id' is not a run id, the pointer has none"
+done
+
+# After a failed push the rest of the stream is dropped: the console shows the failure and the status only.
+ship_run FAKE_CURL_CODES=400 -- bash -c 'echo to-out; echo to-err >&2; exit 3'
+[[ $code == 3 && $out != *to-out* && $out != *to-err* && $out == *"$ptr"* && $out == *'dilu-env: loki push failed: HTTP 400'* && $out == *'dilu-env: command exited with status 3' ]]
+ck $? "AC22: after a failed push the command's lines are dropped, the failure and final status lines print"
+
+# Shipping off keeps today's console: command output masked, no pointer.
+sec="DB_PASS=$SECRET1" ship_run -- bash -c 'echo "o:$DB_PASS"; echo "e:$DB_PASS" >&2'
+ncalls
+[[ $code == 0 && $calls == 0 && $out == *'o:***'* && $out == *'e:***'* && $out != *"$SECRET1"* && $out != *'Grafana Loki only'* && $out != *'command exited'* ]]
+ck $? "AC22: shipping off prints the masked command output and no pointer"
 
 if ((failures)); then
 	printf '%d test(s) failed\n' "$failures"
