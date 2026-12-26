@@ -1374,6 +1374,24 @@ ncalls
 [[ $code == 0 && $calls == 0 && $out == *'o:***'* && $out == *'e:***'* && $out != *"$SECRET1"* && $out != *'Grafana Loki only'* && $out != *'command exited'* ]]
 ck $? "AC22: shipping off prints the masked command output and no pointer"
 
+# --- dilu-gcp-ssh: usage errors before any network use ---
+gcp_dummy=(GCP_PROJECT_ID=placeholder-project GCP_ZONE=us-central1-a GCP_VM_NAME=placeholder-vm)
+
+out=$(clean_env PATH="$PATH" dilu-gcp-ssh 2>&1)
+code=$?
+[[ $code == 200 && $out == *'error[usage]'* && $out == *'--command'* ]]
+ck $? "gcp-ssh usage: no arguments exits 200 and names --command"
+
+out=$(clean_env PATH="$PATH" "${gcp_dummy[@]}" dilu-gcp-ssh --command x 2>&1)
+code=$?
+[[ $code == 200 && $out == *'GCP_SA_KEY'* && $out != *placeholder-project* && $out != *us-central1-a* && $out != *placeholder-vm* ]]
+ck $? "gcp-ssh names variable: unset GCP_SA_KEY exits 200, names it, prints no other value"
+
+run_env BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS=GCP_SA_KEY=not-json GCP_PROJECT_ID=placeholder-project GCP_ZONE=us-central1-a GCP_VM_NAME=placeholder-vm" \
+	"DILU_KEYS=GCP_SA_KEY,GCP_PROJECT_ID,GCP_ZONE,GCP_VM_NAME" -- dilu-gcp-ssh --command x
+[[ $code == 200 && $out == *'GCP_SA_KEY'* && $out != *not-json* ]]
+ck $? "gcp-ssh under dilu-env: exit 200 passes through"
+
 if ((failures)); then
 	printf '%d test(s) failed\n' "$failures"
 	exit 1

@@ -27,6 +27,7 @@ must not crowd out the job.
   or step outputs.
 - Secrets loaded for one step MUST NOT be visible to a later step unless that step loads them
   again.
+- A process that holds a secret MUST disable core dumps: core dumps count as files.
 
 Rationale: CI vendors reuse workspaces and env files across steps; keeping secrets in process
 memory scopes them to the step that asked.
@@ -107,14 +108,16 @@ Rationale: one place for credentials, and each step sees only the values it name
   it), `bws`, `dilu-env`, the `tail` keepalive shim that GitHub container jobs call, and a
   busybox `tar` built with only the tar applet, which `actions/checkout` needs when git is absent,
   and a static curl built with only HTTP and HTTPS, at `/usr/local/libexec/dilu/curl`, off `PATH`,
-  used only by `dilu-env`.
+  used only by `dilu-env`, and `dilu-gcp-ssh`, a static Go binary built in a golang stage pinned by
+  digest, its modules pinned and verified by `go.sum`.
 - Dilu MUST build bash from pinned upstream source and patches, checksum-verified, statically
   linked, stripped, with no readline, no history, no programmable completion, no network
   redirections (`/dev/tcp`, `/dev/udp`) and no loadable builtins.
 - No final image may contain a package manager, `wget`, `curl` anywhere but
   `/usr/local/libexec/dilu/curl`, `sudo`, or setuid binaries.
 - Every download in the build stage MUST be pinned by version and verified by SHA-256.
-- Project tooling MUST be bash scripts or Makefile targets and MUST pass `shellcheck` in CI.
+- Project tooling MUST be bash scripts or Makefile targets and MUST pass `shellcheck` in CI; the
+  one shipped Go program is `dilu-gcp-ssh`.
 - CI MUST scan the image for known vulnerabilities; a fixable critical finding blocks release.
 
 Rationale: distroless leaves an attacker who escapes a step with almost nothing to work with.
@@ -147,7 +150,8 @@ the Docker Hub token rotates in Bitwarden, not in GitHub.
 
 In scope for v1: the `sudtanj/dilu-runner` image (linux/amd64) with static bash, `bws` and
 `dilu-env`; shipping each step's masked output to Grafana Cloud Loki with a static curl; the release
-workflow; usage docs for GitHub Actions and GitLab CI.
+workflow; usage docs for GitHub Actions and GitLab CI; `dilu-gcp-ssh`, which runs one command on a
+GCP VM over IAP SSH using a service account key.
 
 Out of scope for v1:
 
@@ -157,6 +161,7 @@ Out of scope for v1:
 - Full parity with every GitHub Actions marketplace action; JavaScript actions that need tools
   beyond glibc and bash may not work inside the image.
 - Multi-tenant SaaS billing, web UI, or distributed clustering.
+- Go programs other than `dilu-gcp-ssh`.
 
 A spec that needs any of these MUST first amend this section.
 
@@ -171,7 +176,8 @@ A spec that needs any of these MUST first amend this section.
   from the wrapped command, fail-closed paths covered by tests, distroless final stage with no
   extra binaries, and passing verification commands.
 - CI MUST run `make lint`, `make test`, the size check and the vulnerability scan on every pull
-  request. A red CI blocks merge.
+  request, and the Go checks (`gofmt`, `go vet`, `go test` in the image build; `govulncheck` and
+  `go test -race` in a release workflow job that gates the image push). A red CI blocks merge.
 
 ## Governance
 
@@ -183,4 +189,4 @@ A spec that needs any of these MUST first amend this section.
 - Reviewers MUST check each pull request against these principles. Unjustified complexity or a
   principle violation without a Complexity Tracking entry blocks merge.
 
-**Version**: 2.1.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-25
+**Version**: 2.2.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-26

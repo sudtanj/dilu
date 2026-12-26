@@ -5,6 +5,8 @@ on:
     branches: [main]
     tags: ["v*.*.*"]
   pull_request:
+  schedule:
+    - cron: "0 5 * * 1"
 
 permissions:
   contents: read
@@ -17,7 +19,35 @@ env:
   REPO: docker.io/sudtanj/dilu-runner
 
 jobs:
+  # Runs outside the image build so a cached Docker layer cannot skip it, and on the weekly schedule.
+  gocheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: cmd/dilu-gcp-ssh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # The newest 1.26.x, not the go.mod minimum (1.26.0), which has known standard library advisories.
+          go-version: "1.26"
+          check-latest: true
+          cache-dependency-path: cmd/dilu-gcp-ssh/go.sum
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+      - name: Tests with the race detector
+        run: go test -race -count=1 ./...
+
   build:
+    needs: gocheck
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -151,6 +181,16 @@ jobs:
           echo "bash $BASH_VERSION, uid $EUID"
           echo "dilu smoke $GITHUB_SHA"
           printf 'invalid byte: \xff\n'
+
+      - name: dilu-gcp-ssh starts and rejects a missing configuration
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          set +e
+          out=$(dilu-gcp-ssh 2>&1)
+          code=$?
+          set -e
+          printf '%s\n' "$out"
+          [[ $code == 200 && $out == *'error[usage]'* ]] || { echo "::error::dilu-gcp-ssh exited $code, want 200 with an error[usage] line"; exit 1; }
 
       - name: Assert logs were shipped
         shell: bash --noprofile --norc -euo pipefail {0}

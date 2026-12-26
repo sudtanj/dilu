@@ -11,7 +11,8 @@ Image: [`docker.io/sudtanj/dilu-runner`](https://hub.docker.com/r/sudtanj/dilu-r
 The image contains a distroless Debian base (glibc), a static bash 5.3 built without readline,
 history, completion or `/dev/tcp`, the `bws` CLI, `dilu-env`, a `tail` keepalive shim, a static busybox `tar` built with only the tar applet
 (gzip included), so `actions/checkout` can unpack the repo without git, and a static HTTPS-only
-curl at `/usr/local/libexec/dilu/curl` that only `dilu-env` uses. It has no package manager and no
+curl at `/usr/local/libexec/dilu/curl` that only `dilu-env` uses, and `dilu-gcp-ssh`, a static Go binary
+that runs a command on a GCP VM over IAP SSH. It has no package manager and no
 coreutils, and steps have no `curl` or `wget` on `PATH`. It runs as `nonroot` (uid 65532).
 
 ## How it works
@@ -103,6 +104,88 @@ deploy:
 
 Store `BWS_ACCESS_TOKEN` as a masked CI/CD variable.
 
+## Running a command on a GCP VM
+
+`dilu-gcp-ssh` runs one command on a GCP VM over Google's Identity-Aware Proxy (IAP) SSH relay. The
+image has no `gcloud` or `ssh`, so this binary does the whole job: it exchanges a service account key
+for a token, pins the VM's host keys, imports a throwaway SSH key into OS Login, opens the relay,
+runs your command and deletes the key. It streams stdin to the command, prints its stdout and stderr,
+and exits with the remote exit status.
+
+```yaml
+- shell: dilu-env bash --noprofile --norc -euo pipefail {0}
+  env:
+    BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+    DILU_KEYS: "GCP_SA_KEY GCP_PROJECT_ID GCP_ZONE GCP_VM_NAME"
+  run: dilu-gcp-ssh --command 'sudo timeout -k 10 840 bash -c "$(cat)"' < scripts/vm/setup.sh
+```
+
+Outside a workflow: `dilu-env -- dilu-gcp-ssh --command 'uptime' </dev/null`.
+
+`--command` is the only flag. The command runs as an SSH `exec` request without a PTY. Redirect
+`</dev/null` when it reads nothing, because stdin is forwarded until EOF.
+
+Store these four secrets in Bitwarden:
+
+| Key | Value |
+|---|---|
+| `GCP_SA_KEY` | the service account JSON key, on one line (`tr -d '\n'`) |
+| `GCP_PROJECT_ID` | for example `my-project-123` |
+| `GCP_ZONE` | for example `us-central1-a` |
+| `GCP_VM_NAME` | for example `my-vm` |
+
+Prerequisites on the Google side:
+
+- The VM has `enable-oslogin=TRUE` and `enable-guest-attributes=TRUE`. After you enable guest
+  attributes, reboot the VM once so it publishes its host keys.
+- The service account holds `roles/iap.tunnelResourceAccessor`, `roles/compute.osAdminLogin`, and a
+  custom role with `compute.instances.get` and `compute.instances.getGuestAttributes` on the VM.
+- A firewall rule allows `35.235.240.0/20` to reach tcp:22.
+- The OS Login user can `sudo` without a password.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 to 199 | the remote status, unchanged (death by signal N is `128+N`) |
+| 200 | usage: bad flag, or a missing or malformed variable |
+| 201 | auth: token, OS Login, compute or relay refused the service account |
+| 202 | hostkey: no ed25519 host key in guest attributes, or the server key is not among them |
+| 203 | tunnel: relay handshake or protocol failure |
+| 204 | ssh: handshake, authentication or exec failed before the command ran |
+| 205 | status: the command ended without a status, or reported one above 255 |
+| 206 | lost: the connection dropped or the run was interrupted after the command started |
+| 207 | internal: a bug, a failed hardening call, or no CA bundle |
+
+Every tool failure prints one line, `dilu-gcp-ssh: error[CLASS]: DETAIL`. A nonzero remote status
+prints `dilu-gcp-ssh: remote exit N`.
+
+Limits of `dilu-gcp-ssh`:
+
+- There is no reconnect. A dropped relay after the command started is exit 206 and the remote state
+  is unknown, so the remote script must be safe to run twice.
+- A stdin read error closes the connection at once and exits 206, so a truncated script cannot run to
+  a clean exit 0.
+- Decide success by exit 0 alone. A remote script can exit with 200 to 207, 64 to 78 (which
+  `dilu-env` also uses) or 255, so those codes are ambiguous.
+- Remote output and status are as trustworthy as the VM. A compromised VM can print a fake
+  `error[...]` line. Lines that start with `::` are runner commands on GitHub Actions, so have the
+  script print only its own prefixed lines.
+- Proxy and CA environment variables are ignored, redirects are never followed, and the `token_uri`
+  in the key is ignored. Roots come from `/etc/ssl/certs/ca-certificates.crt`.
+- Host keys are pinned from the VM's guest attributes. Only `ssh-ed25519` keys count. There is no
+  trust on first use and no flag to skip the check.
+- `GCP_SA_KEY` sits in the process environment of the step's bash and of `dilu-env`'s run-mode bash
+  (readable through `/proc`), and reaches every process of the step. Keep the step to the one
+  `dilu-gcp-ssh` line.
+- Under `dilu-env` the runner's cancel signal may not reach the tool. Then the key is not deleted
+  and its 5-minute expiry is the only backstop.
+- `dilu-env` masks the four values as substrings, so a zone or VM name in remote output prints as
+  `***`. Values under 4 characters are not masked. The service account email, `client_id` and
+  `private_key_id` are not masked; the tool scrubs them from its own lines.
+- With Loki shipping on, the tool's error lines go to Loki and the console shows the pointer line.
+- The binary disables core dumps and same-user reads of its memory.
+
 ## Limits
 
 - Masking works line by line. A secret that a command prints split across two lines, encoded
@@ -131,6 +214,12 @@ Store `BWS_ACCESS_TOKEN` as a masked CI/CD variable.
   to the console only.
 - Trivy does not see the static curl or the OpenSSL inside it. Bump `CURL_VERSION` and the pinned
   apk versions in the Dockerfile on security releases.
+- Trivy does not scan the golang build image. Bump its digest on Go security releases; Dependabot
+  proposes the digest and the three Go modules in `cmd/dilu-gcp-ssh/go.mod`. A red `gofmt`, `go vet`
+  or Go test fails the `Build` step: read the `gotest` RUN output. `govulncheck` and a `-race` test run
+  are the `gocheck` job, which `build` waits for, so a new advisory blocks a release. The
+  `govulncheck` version is pinned in that job's `go run ...@v1.11.0` line, which Dependabot cannot
+  see: bump it by hand.
 - A command running as the same user can race the config pipe or read shipper memory and obtain
   the Loki token. Scope the Grafana token to `logs:write`.
 - `dilu-env` turns core dumps off for its own processes so a crash cannot write a token to disk.
@@ -148,6 +237,10 @@ make check-size       # fail above 64 MiB
 make check-curl       # curl lists only http and https, with OpenSSL
 make check-tls        # the image's curl gets HTTP 200 from https://github.com
 ```
+
+`make image` also runs the Go checks for `dilu-gcp-ssh` (`gofmt`, `go vet`, `go test`)
+in a build stage, so a Go failure fails the build. `govulncheck` and `go test -race` run in the
+`gocheck` job of the release workflow. There is no separate `make` target for them.
 
 The release workflow (`.github/workflows/release.yml`) runs the same targets, scans the image with
 Trivy, and on pushes to `main` or `v*.*.*` tags pushes to Docker Hub and runs a smoke job inside
