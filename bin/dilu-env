@@ -122,6 +122,8 @@ loki_push() {
 		if [[ $rc == 0 && $code =~ ^[0-9]{3}$ ]]; then
 			if [[ $code == 2* ]]; then return 0; fi
 			reason="HTTP $code"
+			# Grafana answers a stack URL (<stack>.grafana.net) with a login redirect.
+			[[ $code != 3* ]] || reason+=" (DILU_LOKI_URL must be the Loki URL, https://logs-prod-<N>.grafana.net/loki/api/v1/push)"
 		else
 			reason="curl exit $rc"
 		fi

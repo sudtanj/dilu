@@ -1038,6 +1038,7 @@ fail_case() {
 	done
 }
 fail_case 400 'HTTP 400'
+fail_case 302 'HTTP 302 (DILU_LOKI_URL must be the Loki URL'
 fail_case exit:7 'curl exit 7'
 fail_case exit:127 'curl exit 127'
 

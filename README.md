@@ -49,7 +49,8 @@ error. Otherwise it exits with your command's exit code.
 ## Shipping logs to Grafana Cloud Loki
 
 Add three secrets to the Bitwarden project your machine account reads: `DILU_LOKI_URL` (the push
-URL, `https://<stack>.grafana.net/loki/api/v1/push`), `DILU_LOKI_USER` (the numeric user) and
+URL from the Loki **Details** page in the Grafana Cloud portal plus `/loki/api/v1/push`, like
+`https://logs-prod-012.grafana.net/loki/api/v1/push`; your stack URL `<stack>.grafana.net` fails with HTTP 302), `DILU_LOKI_USER` (the numeric user) and
 `DILU_LOKI_TOKEN` (a token scoped to `logs:write` and nothing else). From the next run, `dilu-env`
 pushes each step's masked stdout and stderr to Loki, plus a final `dilu-env: command exited with
 status N` line. Streams carry the labels `job=dilu`, `stream`, `repo`, `ci_job` and `run_id`. Each
