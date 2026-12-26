@@ -21,6 +21,7 @@ var bannedSelectors = []string{
 	"golang.org/x/crypto/ssh.InsecureIgnoreHostKey",
 	"os.Environ",
 	"syscall.Getenv",
+	"syscall.Environ",
 	"os.ExpandEnv",
 	"os.Expand",
 	"os.Setenv",

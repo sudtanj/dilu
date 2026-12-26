@@ -214,12 +214,12 @@ Limits of `dilu-gcp-ssh`:
   to the console only.
 - Trivy does not see the static curl or the OpenSSL inside it. Bump `CURL_VERSION` and the pinned
   apk versions in the Dockerfile on security releases.
-- Trivy does not scan the golang build image. Bump its digest, the three Go modules in
-  `cmd/dilu-gcp-ssh/go.mod` and the `govulncheck` version in the Dockerfile by hand or through
-  Dependabot, and on Go security releases. A red `gofmt`, `go vet` or Go test fails the `Build` step:
-  read the `gotest` RUN output. `govulncheck` and a `-race` test run are the `gocheck` job, which
-  `build` waits for, so a new advisory blocks a release.
-- A command running as the same user can race the config pipe or read shipper memory and obtain
+- Trivy does not scan the golang build image. Bump its digest on Go security releases; Dependabot
+  proposes the digest and the three Go modules in `cmd/dilu-gcp-ssh/go.mod`. A red `gofmt`, `go vet`
+  or Go test fails the `Build` step: read the `gotest` RUN output. `govulncheck` and a `-race` test run
+  are the `gocheck` job, which `build` waits for, so a new advisory blocks a release. The
+  `govulncheck` version is pinned in that job's `go run ...@v1.11.0` line, which Dependabot cannot
+  see: bump it by hand.
   the Loki token. Scope the Grafana token to `logs:write`.
 - `dilu-env` turns core dumps off for its own processes so a crash cannot write a token to disk.
   Your command keeps the soft core limit the job set, so core dumps of your command are unaffected.

@@ -429,8 +429,10 @@ func TestSignalAfterStart(t *testing.T) {
 }
 
 // A relay that goes silent after the SSH handshake must not hang the tool: opening the session and the
-// exec request are bounded, and the failure is an ssh error because the command never started.
+// exec request are bounded.
 func TestSessionSetupTimeout(t *testing.T) {
+	// A silent exec request may have run the command, so it is 206; an unopened channel is 204.
+	want := map[string]int{"channel open never answered": 204, "exec never answered": 206}
 	for name, set := range map[string]func(*fakeSSHD){
 		"channel open never answered": func(s *fakeSSHD) { s.hangOpen = true },
 		"exec never answered":         func(s *fakeSSHD) { s.hangExec = true },
@@ -440,7 +442,7 @@ func TestSessionSetupTimeout(t *testing.T) {
 			e.a.sessionSetup = 200 * time.Millisecond
 			set(e.sshd)
 			begin := time.Now()
-			e.wantTool(e.run(), 204)
+			e.wantTool(e.run(), want[name])
 			if d := time.Since(begin); d > 10*time.Second {
 				t.Errorf("took %v, the bound is 200 ms", d)
 			}

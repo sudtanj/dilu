@@ -305,6 +305,9 @@ func TestGoroutinePanicExit207(t *testing.T) {
 		return e.tick.New(d)
 	}
 	e.wantTool(e.run(), 207)
+	if lines := e.errorLines(); len(lines) != 1 {
+		t.Fatalf("want exactly one error line, got %q", lines)
+	}
 	if got := e.errorLines()[0]; got != "dilu-gcp-ssh: error[internal]: unexpected failure" {
 		t.Errorf("line %q, want the fixed text", got)
 	}

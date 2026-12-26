@@ -114,11 +114,14 @@ func runCommand(ctx context.Context, a *app, cl *ssh.Client, conn *tunnelConn, o
 		return 0, false, setupErr(&timedOut, "ssh session could not be opened")
 	}
 	if err := sess.Start(a.cfg.command); err != nil {
-		if !timedOut.Load() && (conn.closed.Load() || ctx.Err() != nil) {
+		if timedOut.Load() {
+			return 0, true, newErr(classLost, false, "no answer to the exec request; remote state unknown")
+		}
+		if conn.closed.Load() || ctx.Err() != nil {
 			// The exec request was sent; a drop or a cancel may have come after the server ran it.
 			return 0, true, newErr(classLost, false, "connection lost while starting the command; remote state unknown")
 		}
-		return 0, false, setupErr(&timedOut, "the server did not accept the command")
+		return 0, false, newErr(classSSH, false, "the server rejected the command")
 	}
 	setup.Stop()
 
