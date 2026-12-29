@@ -1,8 +1,9 @@
 #!/usr/bin/bash -p
 # Usage: dilu-env [--] COMMAND [ARG...]
 # Loads Bitwarden Secrets Manager secrets into COMMAND's environment, named by key, and masks their
-# values in its output: the keys listed in DILU_KEYS (space- or comma-separated), or every secret
-# the machine account in BWS_ACCESS_TOKEN can read when DILU_KEYS is empty.
+# values in its output: the keys listed in DILU_KEYS (space- or comma-separated; a trailing ? marks a
+# key optional, skipped when no secret has it), or every secret the machine account in
+# BWS_ACCESS_TOKEN can read when DILU_KEYS is empty.
 # -p: ignore BASH_ENV, SHELLOPTS and exported functions that an earlier CI step may have planted.
 set -euo pipefail
 # A crash must not write the Loki token (or a secret) into a core file. The command gets the job's own
@@ -198,7 +199,7 @@ ship_stream() {
 
 # Dump mode: bws runs `dilu-env -c "--dilu-dump [KEY...]"` as its --shell with --no-inherit-env,
 # so the environment holds only PATH, bash's own variables and the secrets. Print the secrets for
-# eval: the listed keys, each of which must exist, or every secret when none are listed.
+# eval: the listed keys, each of which must exist unless marked `?`, or every secret when none are listed.
 if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; then
 	read -r -a want <<<"${2#--dilu-dump}"
 	all=() names=() warns=() shipping=0
@@ -221,12 +222,18 @@ if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; t
 		warns+=("dilu-env: skipping secret $1: $2")
 	}
 	for name in "${all[@]}"; do
+		# A trailing ? marks a listed key optional. bws passes the list as one argument, so it never globs.
+		optional=0
+		if ((${#want[@]})) && [[ $name == *\? ]]; then
+			optional=1
+			name=${name%\?}
+		fi
 		# Check before -v: an array subscript in a name would run arithmetic expansion.
 		if ((${#want[@]})) && [[ ! $name =~ ^[A-Z][A-Z0-9_]*$ ]]; then die "invalid key $name" 65; fi
 		# The Loki keys never reach the command, so they skip the found check and the warnings.
 		case $name in DILU_LOKI_URL | DILU_LOKI_USER | DILU_LOKI_TOKEN) continue ;; esac
 		if [[ ! -v $name || ${!name@a} != *x* ]]; then
-			if ((${#want[@]})); then die "secret $name not found" 65; fi
+			if ((${#want[@]} && !optional)); then die "secret $name not found" 65; fi
 			continue
 		fi
 		case $name in
@@ -360,7 +367,7 @@ unset DILU_KEYS DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN DILU_SHIP warns
 read -r -a keys <<<"${list//[$',\t\r\n']/ }"
 [[ -z $list || ${#keys[@]} -gt 0 ]] || die "DILU_KEYS lists no keys"
 for k in "${keys[@]}"; do
-	[[ $k =~ ^[A-Z][A-Z0-9_]*$ ]] || die "DILU_KEYS: invalid key $k"
+	[[ $k =~ ^[A-Z][A-Z0-9_]*\??$ ]] || die "DILU_KEYS: invalid key $k"
 done
 
 # bws must exit before COMMAND starts: /proc/<pid>/environ keeps the environment a process was
