@@ -42,13 +42,13 @@ DILU_KEYS="DB_PASSWORD,API_KEY" dilu-env -- ./deploy.sh
 
 Each listed key must name a secret the machine account can read. `dilu-env` stops if a key is
 missing or reserved (exit 65) or is not upper-case (exit 64). A trailing `?` makes a key optional:
-`dilu-env` skips it without a message when no secret has it, and leaves it unset.
+`dilu-env` skips it without a message when no secret has it, and does not set it.
 
 ```bash
 DILU_KEYS="CODEX_API_KEY ANTHROPIC_API_KEY?" dilu-env -- ./deploy.sh
 ```
 
-An optional key that is reserved or not upper-case is still an error. An empty `DILU_KEYS` loads every
+An optional key is still an error when a secret by that name exists but the name is reserved. An empty `DILU_KEYS` loads every
 secret; one holding only spaces or commas is an error (exit 64). Your command never sees `DILU_KEYS`.
 
 It exits before running your command when the token is missing (exit 64) or Bitwarden returns an

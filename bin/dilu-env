@@ -199,7 +199,7 @@ ship_stream() {
 
 # Dump mode: bws runs `dilu-env -c "--dilu-dump [KEY...]"` as its --shell with --no-inherit-env,
 # so the environment holds only PATH, bash's own variables and the secrets. Print the secrets for
-# eval: the listed keys, each of which must exist, or every secret when none are listed.
+# eval: the listed keys, each of which must exist unless marked `?`, or every secret when none are listed.
 if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; then
 	read -r -a want <<<"${2#--dilu-dump}"
 	all=() names=() warns=() shipping=0
