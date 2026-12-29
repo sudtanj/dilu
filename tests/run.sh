@@ -239,6 +239,36 @@ for list in a 'A;x' '$(x)' 'A,b' 'A;' '1A' 'A-B' 'A.B' '*' 'A*' '`x`' 'A|B' 'A&B
 	if [[ $code == 64 && $out != *ran* && $out == *"DILU_KEYS: invalid key"* && $out != *"failed to authenticate"* ]]; then pass "DILU_KEYS '$list': invalid key exits 64, bws not called"; else fail "DILU_KEYS '$list': invalid key exits 64, bws not called ($code: $out)"; fi
 done
 
+# A trailing ? marks a key optional: loaded when present, skipped quietly when missing.
+run_env "${three[@]}" 'DILU_KEYS=A B?' -- bash -c "$show"'; echo "names=${DILU_NAMES-unset}"'
+if [[ $code == 0 && $out == 'A=set B=set C= keys=unset'$'\n''names=unset' ]]; then pass "DILU_KEYS optional key present: loaded"; else fail "DILU_KEYS optional key present: loaded ($code: $out)"; fi
+
+run_env "${three[@]}" 'DILU_KEYS=A Z?' -- bash -c "$show"'; echo ran'
+if [[ $code == 0 && $out == 'A=set B= C= keys=unset'$'\n''ran' ]]; then pass "DILU_KEYS optional key missing: skipped, command runs"; else fail "DILU_KEYS optional key missing: skipped, command runs ($code: $out)"; fi
+
+run_env "${three[@]}" 'DILU_KEYS=Z?' -- bash -c 'echo "z=${Z-unset}"'
+if [[ $code == 0 && $out == 'z=unset' ]]; then pass "DILU_KEYS only an optional missing key: exits 0, variable unset"; else fail "DILU_KEYS only an optional missing key: exits 0, variable unset ($code: $out)"; fi
+
+run_env "${three[@]}" 'DILU_KEYS=Y? Z' -- bash -c 'echo ran'
+if [[ $code == 65 && $out != *ran* && $out == *"secret Z not found"* ]]; then pass "DILU_KEYS required missing beside optional: exits 65"; else fail "DILU_KEYS required missing beside optional: exits 65 ($code: $out)"; fi
+
+run_env "${three[@]}" 'DILU_KEYS=A,Z?,C?' -- bash -c "$show"
+if [[ $code == 0 && $out == 'A=set B= C=set keys=unset' ]]; then pass "DILU_KEYS optional keys with comma separators"; else fail "DILU_KEYS optional keys with comma separators ($code: $out)"; fi
+
+run_env "${three[@]}" 'DILU_KEYS=A,Z?' -- bash -c 'echo aaaa1111 bbbb2222'
+if [[ $code == 0 && $out == '*** bbbb2222' ]]; then pass "DILU_KEYS optional missing key: only loaded values masked"; else fail "DILU_KEYS optional missing key: only loaded values masked ($code: $out)"; fi
+
+for list in '?' 'A??' 'A?B' 'a?' '?A' 'A,?'; do
+	run_env "${three[@]}" FAKE_BWS_FAIL=1 "DILU_KEYS=$list" -- bash -c 'echo ran'
+	if [[ $code == 64 && $out != *ran* && $out == *"DILU_KEYS: invalid key"* && $out != *"failed to authenticate"* ]]; then pass "DILU_KEYS '$list': invalid optional form exits 64, bws not called"; else fail "DILU_KEYS '$list': invalid optional form exits 64, bws not called ($code: $out)"; fi
+done
+
+run_env BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS=OK=good-value" 'DILU_KEYS=OK,LD_PRELOAD?' -- bash -c 'echo ran'
+if [[ $code == 0 && $out == ran ]]; then pass "DILU_KEYS optional reserved name that no secret has: skipped"; else fail "DILU_KEYS optional reserved name that no secret has: skipped ($code: $out)"; fi
+
+run_env BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS=LD_PRELOAD=4242424 OK=good-value" 'DILU_KEYS=OK,LD_PRELOAD?' -- bash -c 'echo ran'
+if [[ $code == 65 && $out != *ran* && $out == *"secret LD_PRELOAD: reserved name"* ]]; then pass "DILU_KEYS optional reserved name that exists: still exits 65"; else fail "DILU_KEYS optional reserved name that exists: still exits 65 ($code: $out)"; fi
+
 run_env "${three[@]}" 'DILU_KEYS=A;echo injected' -- bash -c 'echo ran'
 if [[ $code == 64 && $out != *ran* && $out != *injected$'\n'* && $out == *"invalid key A;echo"* ]]; then pass "DILU_KEYS: shell syntax in a key is reported, not run"; else fail "DILU_KEYS: shell syntax in a key is reported, not run ($code: $out)"; fi
 
@@ -261,6 +291,9 @@ if [[ $code == 0 && $out == $'export A=a\\ value\nexport B=x\nexport DILU_NAMES=
 
 run_env A=x -- -c "--dilu-dump A Z"
 if [[ $code == 65 && $out == *"secret Z not found"* ]]; then pass "dump mode: a missing listed key exits 65"; else fail "dump mode: a missing listed key exits 65 ($code: $out)"; fi
+
+run_env A=x -- -c "--dilu-dump A Z?"
+if [[ $code == 0 && $out == $'export A=x\nexport DILU_NAMES=A' ]]; then pass "dump mode: a missing optional key is skipped"; else fail "dump mode: a missing optional key is skipped ($code: $out)"; fi
 
 run_env A=x lower=y -- -c "--dilu-dump lower"
 if [[ $code == 65 && $out == *"invalid key lower"* ]]; then pass "dump mode: a listed lower-case key exits 65"; else fail "dump mode: a listed lower-case key exits 65 ($code: $out)"; fi
