@@ -38,12 +38,22 @@ jobs:
           # The newest 1.26.x, not the go.mod minimum (1.26.0), which has known standard library advisories.
           go-version: "1.26"
           check-latest: true
-          cache-dependency-path: cmd/dilu-gcp-ssh/go.sum
+          cache-dependency-path: |
+            cmd/dilu-gcp-ssh/go.sum
+            cmd/dilu-ssh/go.sum
 
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
       - name: Tests with the race detector
+        run: go test -race -count=1 ./...
+
+      - name: govulncheck (dilu-ssh)
+        working-directory: cmd/dilu-ssh
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+      - name: Tests with the race detector (dilu-ssh)
+        working-directory: cmd/dilu-ssh
         run: go test -race -count=1 ./...
 
   build:

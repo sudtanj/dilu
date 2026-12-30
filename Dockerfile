@@ -85,12 +85,14 @@ RUN set -eu; \
 COPY --chmod=0755 bin/dilu-env /out/usr/local/bin/dilu-env
 COPY --chmod=0755 bin/tail /out/usr/bin/tail
 
-# dilu-gcp-ssh: gofmt, vet and tests run here, so a red check fails `docker build`. govulncheck and
-# the race run are a separate release.yml job, because a cached layer would skip them. The
-# Dockerfile is copied in because one test reads it (no -tags). The working directory keeps the repo
-# layout, so that test finds it at ../../Dockerfile.
-FROM golang:1.26-alpine3.25@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS gotest
+# dilu-gcp-ssh and dilu-ssh: gofmt, vet and tests run here, so a red check fails `docker build`.
+# govulncheck and the race run are a separate release.yml job, because a cached layer would skip them.
+# The Dockerfile is copied in because one test of each module reads it (no -tags). The working
+# directory keeps the repo layout, so those tests find it at ../../Dockerfile.
+FROM golang:1.26-alpine3.25@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS gobase
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOFLAGS="-mod=readonly -buildvcs=false"
+
+FROM gobase AS gotest
 WORKDIR /src/cmd/dilu-gcp-ssh
 COPY cmd/dilu-gcp-ssh/go.mod cmd/dilu-gcp-ssh/go.sum ./
 RUN go mod download && go mod verify
@@ -105,6 +107,22 @@ FROM gotest AS gobuild
 RUN go build -trimpath -ldflags "-s -w" -o /out/dilu-gcp-ssh . \
  && go version -m /out/dilu-gcp-ssh | grep -q 'CGO_ENABLED=0' \
  && go version -m /out/dilu-gcp-ssh | grep -q -- '-trimpath=true'
+
+FROM gobase AS sshtest
+WORKDIR /src/cmd/dilu-ssh
+COPY cmd/dilu-ssh/go.mod cmd/dilu-ssh/go.sum ./
+RUN go mod download && go mod verify
+COPY Dockerfile /src/Dockerfile
+COPY cmd/dilu-ssh/ ./
+RUN set -eu; \
+    [ -z "$(gofmt -l .)" ] || { gofmt -l . >&2; exit 1; }; \
+    go vet ./...; \
+    go test -count=1 -timeout 180s ./...
+
+FROM sshtest AS sshbuild
+RUN go build -trimpath -ldflags "-s -w" -o /out/dilu-ssh . \
+ && go version -m /out/dilu-ssh | grep -q 'CGO_ENABLED=0' \
+ && go version -m /out/dilu-ssh | grep -q -- '-trimpath=true'
 
 # tailscaled and tailscale as one binary, from the wrapper module. go.mod of v1.106.7 needs Go 1.27.4, so
 # it has its own stage. -mod=readonly checks each module it fetches against go.sum.
@@ -137,6 +155,7 @@ RUN set -eu; \
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 COPY --from=build /out/ /
 COPY --from=gobuild --chmod=0755 /out/dilu-gcp-ssh /usr/local/bin/dilu-gcp-ssh
+COPY --from=sshbuild --chmod=0755 /out/dilu-ssh /usr/local/bin/dilu-ssh
 COPY --from=tsbuild /out/ /
 LABEL org.opencontainers.image.source="https://github.com/sudtanj/dilu" \
       org.opencontainers.image.description="Distroless CI job image: static bash + Bitwarden Secrets Manager (bws) via dilu-env" \
