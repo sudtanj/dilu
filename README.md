@@ -16,7 +16,7 @@ that runs a command on a GCP VM over IAP SSH. It also holds Tailscale (one binar
 and `tailscale`, under `/usr/local/libexec/dilu/`) so a step can [join your tailnet](#joining-your-tailnet).
 It has no package manager and no
 coreutils, and steps have no `curl` or `wget` on `PATH`. It runs as `nonroot` (uid 65532).
-The image is 72,596,495 bytes uncompressed; the build fails above 96 MiB.
+The image is about 73 MB uncompressed; the build fails above 96 MiB.
 
 ## How it works
 
@@ -220,7 +220,16 @@ jobs:
           BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}
           DILU_KEYS: "TAILSCALE_CI_OAUTH_SECRET DB_HOST DB_PASSWORD"
         run: ./migrate.sh # DB_HOST holds a 100.x address
-      # Add the cleanup step from "Cancelled jobs" here.
+      # The next step is for cancelled jobs, see below.
+      - if: always()
+        shell: bash --noprofile --norc {0}
+        run: |
+          n=0
+          for f in /proc/[0-9]*/cmdline; do
+            mapfile -d '' a 2>/dev/null <"$f" || continue
+            if [[ " ${a[*]} " == *"/dilu-env --dilu-run "* ]]; then p=${f%/cmdline}; kill -TERM "${p#/proc/}" && n=1; fi
+          done
+          if ((n)); then read -r -t 15 <> <(:) || true; fi
 ```
 
 `dilu-env` joins when `DILU_KEYS` lists the key, or when `DILU_KEYS` is empty and the machine
@@ -258,6 +267,10 @@ has no password, and on a host-network or Kubernetes runner other containers sha
 compromised dependency inside a joined step can reach each granted port and send out the step's other
 secrets.
 
+In TUN mode your command also runs as root: it could read the key from `dilu-env`'s memory or use the
+`tailscaled` socket. "Never receives the secret" means `dilu-env` does not hand it over. It is not a
+barrier against root; the control is the separate job below.
+
 So give joined steps their own job. Put at most a SHA-pinned checkout before them, install no
 dependencies (`npm ci`, `pip install` and the like) before or in them, and use no other third-party
 actions. A TUN step also needs its own job.
@@ -277,20 +290,8 @@ workflow. The environment's `main`-only branch policy is the control that holds.
 ### Cancelled jobs
 
 GitHub does not forward a cancel or a `timeout-minutes` signal into a container step, so the command
-can keep running, still joined, until the container is removed. Add this step directly after each
-joined step:
-
-```yaml
-- if: always()
-  shell: bash --noprofile --norc {0}
-  run: |
-    n=0
-    for f in /proc/[0-9]*/cmdline; do
-      mapfile -d '' a 2>/dev/null <"$f" || continue
-      if [[ " ${a[*]} " == *"/dilu-env --dilu-run "* ]]; then p=${f%/cmdline}; kill -TERM "${p#/proc/}" && n=1; fi
-    done
-    if ((n)); then read -r -t 15 <> <(:) || true; fi
-```
+can keep running, still joined, until the container is removed. Add the `if: always()` step from the
+example above, unchanged, directly after each joined step.
 
 After a normal exit no process matches and the step returns at once. A destroyed runner skips all
 cleanup; Tailscale removes the ephemeral device some time after it goes offline, typically 30 to 60
@@ -302,6 +303,9 @@ In a joined step, `dilu-env` also writes `***` over `*.ts.net` names (including 
 forms) and addresses in `100.64.0.0/10` and `fd7a:115c:a1e0::/48`, on the console and in Loki. A
 line with more than 256 matches, or an unbroken run over 4 KiB that holds a match, becomes `***` as a
 whole.
+
+Two other forms of an address or name pass through: reverse DNS (`1.0.64.100.in-addr.arpa`, or the
+`ip6.arpa` form) and percent-encoding (`100%2E64%2E0%2E1`, `fd7a%3A115c%3Aa1e0%3A%3A1`).
 
 Short device names and login emails, which `tailscale status` prints, are not masked. GitHub prints
 `run:` and `env:` before `dilu-env` starts, so write no tailnet name or address in workflow files.
