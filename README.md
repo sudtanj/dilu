@@ -360,9 +360,9 @@ the device after it goes offline.
    add up. Grant `tag:ci` no `autogroup:internet` and let nothing connect to it. Add policy `tests`
    that deny `tag:ci` the ports it must not reach, such as SSH.
 4. Reuse the existing OAuth client whose secret is in Bitwarden as `TAILSCALE_OAUTH_CLIENT_SECRET`. Add `tag:ci` to its tags; it needs the `auth_keys` write scope. dilu-env always asks for `tag:ci`, never the VM's tags.
-5. Give a machine account read access to the Bitwarden project that holds `TAILSCALE_OAUTH_CLIENT_SECRET`, plus the projects a joined job needs, including the Loki keys. Never add the key to the project that holds `DOCKERHUB_TOKEN`. The account can read every secret in those projects, and the OAuth secret can mint keys for every tag the client holds, including the VM's. A leak from CI therefore reaches as far as the VM's credentials do.
+5. Create a machine account for CI that no other workflow uses, and give it read access to the project that holds `TAILSCALE_OAUTH_CLIENT_SECRET` and the projects a joined job needs, including the Loki keys. Never add the key to the project that holds `DOCKERHUB_TOKEN`. The account can read every secret in those projects, and the OAuth secret can mint keys for every tag the client holds, including the VM's. A leak from CI therefore reaches as far as the VM's credentials do.
 6. In GitHub, create the environment `tailnet` with a deployment policy that allows the branch `main`
-   only, then store the new account's token in it as `TAILNET_BWS_ACCESS_TOKEN`, never as a repository
+   only, then store the CI machine account's token in it as `TAILNET_BWS_ACCESS_TOKEN`, never as a repository
    secret. Do this in dilu and in each consumer repository, before any workflow names the
    environment: GitHub creates a missing environment with no protection. For a private repository,
    check that your GitHub plan enforces environment branch policies.

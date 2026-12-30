@@ -212,8 +212,8 @@ Add these as a constitution rule in the infrastructure repo, with `tests/repo.sh
 
 3. Remove or narrow every rule whose source is `*`, including the default allow-all. Grants add up, so one such rule gives `tag:ci` everything it covers. Grant `tag:ci` no `autogroup:internet`, and let nothing connect to it. Add policy `tests` that deny `tag:ci` ports 22 and 6768 on the VM.
 4. Reuse the existing OAuth client whose secret is in Bitwarden as `TAILSCALE_OAUTH_CLIENT_SECRET`. Add `tag:ci` to its tags; it needs the `auth_keys` write scope. dilu-env always asks for `tag:ci`, never the VM's tags.
-5. Give a machine account read access to the Bitwarden project that holds `TAILSCALE_OAUTH_CLIENT_SECRET`, plus the projects a joined job needs, including the Loki keys. Never add the key to the project that holds `DOCKERHUB_TOKEN`. The account can read every secret in those projects, and the OAuth secret can mint keys for every tag the client holds, including the VM's. A leak from CI therefore reaches as far as the VM's credentials do.
-6. In GitHub, create the environment `tailnet` and store the new account's token there as `TAILNET_BWS_ACCESS_TOKEN`, never as a repository secret. In dilu and in every consumer repo the deployment policy allows branch `main` only. Create the environment before the merge: GitHub creates a referenced but missing environment with no protection. Before a consumer repository gets a token, check that its GitHub plan enforces environment branch policies.
+5. Create a machine account for CI that no other workflow uses, and give it read access to the project that holds `TAILSCALE_OAUTH_CLIENT_SECRET` and the projects a joined job needs, including the Loki keys. Never add the key to the project that holds `DOCKERHUB_TOKEN`. The account can read every secret in those projects, and the OAuth secret can mint keys for every tag the client holds, including the VM's. A leak from CI therefore reaches as far as the VM's credentials do.
+6. In GitHub, create the environment `tailnet` and store the CI machine account's token there as `TAILNET_BWS_ACCESS_TOKEN`, never as a repository secret. In dilu and in every consumer repo the deployment policy allows branch `main` only. Create the environment before the merge: GitHub creates a referenced but missing environment with no protection. Before a consumer repository gets a token, check that its GitHub plan enforces environment branch policies.
 7. Protect dilu `main`. Then list the policy and check that `main` is its only entry: `gh api repos/sudtanj/dilu/environments/tailnet/deployment-branch-policies`.
 8. If Tailnet Lock is on, new CI devices are not signed and the join will fail. This spec does not handle it.
 
@@ -237,7 +237,7 @@ The order matters, because an older image ignores `DILU_TAILNET` and hands the s
 | State | First run: no state (`mem:`). No migration. Failure at daemon start, `up` or logout: AC 7, 8, 11. Retry: each run is a new device; the command is never re-run. `SIGKILL` of `dilu-env`: the watchdog, AC 23. |
 | Time and concurrency | Join timeout AC 8, logout cap AC 11, signals AC 10, two callers AC 15. Device names collide across matrix jobs: Tailscale suffixes them. Clock skew breaks TLS and fails closed. A background process left by the command loses the tailnet when the step ends (document). |
 | Resources | Disk full: nothing is written except the socket; a failure there is AC 7. The image has no `mkdir` or `rm`, so cleanup cannot depend on them. Daemon memory: ceiling in AC 21. Tailscale outage: AC 8. No unbounded growth, logs are discarded. |
-| Permissions | Who can obtain the token: the environment branch policy, the dedicated account, then the consumer guard. What a holder reaches: the ACL. What code in the job reaches: see "Who is trusted with the key" and "What else can reach the tailnet". |
+| Permissions | Who can obtain the token: the environment branch policy, the dedicated account, then the consumer guard. What a holder reaches: more than the `tag:ci` ACL. The secret belongs to the reused OAuth client, so it can mint keys for every tag that client holds, including the VM's, and that ACL does not contain a leak. What code in the job reaches: see "Who is trusted with the key" and "What else can reach the tailnet". |
 | UI | N/A, no UI. The console lines are listed under Logs. |
 
 ## Success metric
@@ -269,6 +269,6 @@ Hypothesis: a `dilu-runner` job can reach a granted tailnet service without a VM
 - **Cancel and step timeout.** Both are cleaned up only by the `if: always()` step, which is untested until AC 22.
 - **Owner rights bypass the gate.** An agent or token with owner rights can change the environment policy or push to protected `main`.
 - **Size and build.** The combined build may not fit or may drop a needed feature. Spike the build before the rest. The bigger image also pulls slower on every job, including the ones that never join.
-- **Long-lived credential.** The OAuth secret can create `tag:ci` devices until revoked. The ACL limits what they reach.
+- **Long-lived credential.** The reused OAuth secret can create devices with every tag its client holds, including the VM's, until revoked. The `tag:ci` ACL does not contain a leak.
 - **Upkeep.** Tailscale releases often. Dependabot proposes bumps, and a fixable critical Trivy finding blocks all dilu releases.
 - **Runner memory.** `tailscaled` is unmeasured against the 1 vCPU, 1 GB budget.

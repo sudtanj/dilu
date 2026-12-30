@@ -1780,6 +1780,7 @@ needs='dilu-env: DILU_TAILNET=1, but TAILSCALE_OAUTH_CLIENT_SECRET was not loade
 notfound='dilu-env: secret TAILSCALE_OAUTH_CLIENT_SECRET not found'
 for case_ in '|yes|join|export' '|no|needs|none' 'DB_PASS|yes|needs|none' 'DB_PASS|no|needs|none' \
 	'TAILSCALE_OAUTH_CLIENT_SECRET DB_PASS|yes|join|export' 'TAILSCALE_OAUTH_CLIENT_SECRET? DB_PASS|yes|join|export' \
+	'TAILSCALE_OAUTH_CLIENT_SECRET TAILSCALE_OAUTH_CLIENT_SECRET?|yes|join|export' \
 	'TAILSCALE_OAUTH_CLIENT_SECRET DB_PASS|no|notfound|notfound' 'TAILSCALE_OAUTH_CLIENT_SECRET? DB_PASS|no|needs|none'; do
 	IFS='|' read -r list has_key with without <<<"$case_"
 	pairs="DB_PASS=$SECRET1"
@@ -1787,13 +1788,13 @@ for case_ in '|yes|join|export' '|no|needs|none' 'DB_PASS|yes|needs|none' 'DB_PA
 	for opt in 1 ''; do
 		want=$with
 		[[ -n $opt ]] || want=$without
-		sec=$pairs ts_run "DILU_TAILNET=$opt" "DILU_KEYS=$list" -- bash -c 'echo "key=${TAILSCALE_OAUTH_CLIENT_SECRET-unset} proxy=${ALL_PROXY-unset}"'
+		sec=$pairs ts_run "DILU_TAILNET=$opt" "DILU_KEYS=$list" -- bash -c 'echo "key=${TAILSCALE_OAUTH_CLIENT_SECRET-unset} tn=${DILU_TAILNET-unset} proxy=${ALL_PROXY-unset}"'
 		ts_calls tailscaled
 		daemons=${#calls_of[@]}
 		case $want in
-		join) [[ $code == 0 && $daemons == 1 && $out == "$tsline"$'\n''key=unset proxy=socks5://127.0.0.1:'* ]] ;;
-		export) [[ $code == 0 && $out == 'key=*** proxy=unset' && ! -e $prefix.1.name ]] && ((ts_ok)) ;;
-		none) [[ $code == 0 && $out == 'key=unset proxy=unset' && ! -e $prefix.1.name ]] && ((ts_ok)) ;;
+		join) [[ $code == 0 && $daemons == 1 && $out == "$tsline"$'\n''key=unset tn=unset proxy=socks5://127.0.0.1:'* ]] ;;
+		export) [[ $code == 0 && $out == 'key=*** tn=unset proxy=unset' && ! -e $prefix.1.name ]] && ((ts_ok)) ;;
+		none) [[ $code == 0 && $out == 'key=unset tn=unset proxy=unset' && ! -e $prefix.1.name ]] && ((ts_ok)) ;;
 		needs) [[ $code == 65 && $out == "$needs" && ! -e $prefix.1.name ]] && ((ts_ok)) ;;
 		notfound) [[ $code == 65 && $out == "$notfound" && ! -e $prefix.1.name ]] && ((ts_ok)) ;;
 		esac
