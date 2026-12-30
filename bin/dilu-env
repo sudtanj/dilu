@@ -4,6 +4,7 @@
 # values in its output: the keys listed in DILU_KEYS (space- or comma-separated; a trailing ? marks a
 # key optional, skipped when no secret has it), or every secret the machine account in
 # BWS_ACCESS_TOKEN can read when DILU_KEYS is empty.
+# Loading TAILSCALE_CI_OAUTH_SECRET joins the tailnet while COMMAND runs; COMMAND never gets the secret.
 # -p: ignore BASH_ENV, SHELLOPTS and exported functions that an earlier CI step may have planted.
 set -euo pipefail
 # A crash must not write the Loki token (or a secret) into a core file. The command gets the job's own
@@ -197,6 +198,212 @@ ship_stream() {
 	return "$failed"
 }
 
+# Tailnet, run mode only. A watchdog subshell owns tailscaled: it joins, reports one status line and
+# leaves at end of file of its control pipe, whose write end (ts_wd) only dilu-env holds, so the same
+# path covers a normal exit, a signal and SIGKILL of dilu-env.
+
+# Records a fixed line for the dilu stream, stamped now.
+ts_record() { ts_note+=("$1") ts_at+=("${EPOCHREALTIME/[.,]/}"); }
+ts_say() {
+	printf '%s\n' "$1" >&2
+	ts_record "$1"
+}
+
+# Starts a Tailscale binary in its own process group, so a signal to the step cannot stop it, with an
+# empty environment and no output. Sets pid. The daemon never holds the console ({err}).
+ts_spawn() {
+	set -m
+	(exec {err}>&-; exec -c "/usr/local/libexec/dilu/$1" "${@:2}") </dev/null >/dev/null 2>&1 &
+	pid=$!
+	set +m
+}
+
+# Polls until process $1 has exited or path $4 exists. Returns 1 at time $2 (microseconds) and 2 at end
+# of file on fd $3: the control pipe while joining, an idle pipe while leaving.
+ts_poll() {
+	local rc
+	while kill -0 "$1" 2>/dev/null; do
+		[[ -z ${4-} || ! -e $4 ]] || return 0
+		((${EPOCHREALTIME/[.,]/} < $2)) || return 1
+		read -r -t 0.1 -u "$3"
+		rc=$?
+		((rc != 1)) || return 2
+	done
+}
+
+# The watchdog, run as a coprocess: stdin is the control pipe, stdout the status pipe. $1 is the run id.
+ts_watchdog() {
+	set +e
+	# Trapped, not ignored: an ignored signal would stay ignored in tailscaled.
+	trap : INT TERM HUP PIPE
+	# Job control notices about the processes it kills would reach the console; only the warning may.
+	local err idle pid='' daemon='' sock='' port='' used=' ' flags=() status='failed daemon' end rc try
+	exec {err}>&2 2>/dev/null {idle}<> <(:)
+	unset -v "${names[@]}" loki_url loki_user loki_token masks line v
+	end=$((${EPOCHREALTIME/[.,]/} + 60000000))
+	for ((try = 0; try < 5; try++)); do
+		sock=/tmp/dilu-ts-$$-$SRANDOM.sock
+		flags=(--state=mem: --no-logs-no-support "--socket=$sock")
+		if [[ $ts_mode == proxy ]]; then
+			port=$((10000 + SRANDOM % 20000))
+			while [[ $used == *" $port "* ]]; do port=$((10000 + SRANDOM % 20000)); done
+			used+="$port "
+			flags+=(--tun=userspace-networking "--socks5-server=127.0.0.1:$port"
+				"--outbound-http-proxy-listen=127.0.0.1:$port")
+		fi
+		ts_spawn tailscaled "${flags[@]}"
+		daemon=$pid
+		ts_poll "$daemon" "$end" 0 "$sock"
+		rc=$?
+		if ((rc)); then
+			status='failed timeout'
+			break
+		fi
+		if [[ -e $sock ]]; then
+			set -m
+			# The key goes through a pipe made for this attempt, never argv, the environment or a file.
+			(exec {err}>&-; exec -c /usr/local/libexec/dilu/tailscale "--socket=$sock" up \
+				--auth-key=file:<(printf '%s' "$ts_key?ephemeral=true&preauthorized=true" 2>/dev/null) \
+				--advertise-tags=tag:ci "--hostname=ci-$1" --accept-routes=false --accept-dns=false --shields-up \
+				${ts_netfilter:+"$ts_netfilter"}) </dev/null >/dev/null 2>&1 &
+			pid=$!
+			set +m
+			ts_poll "$pid" "$end" 0
+			rc=$?
+			if ((rc)); then
+				kill -KILL -- "-$pid"
+				wait "$pid"
+				status='failed timeout'
+				break
+			fi
+			wait "$pid"
+			rc=$?
+			if ((!rc)); then
+				status="joined $port"
+				break
+			fi
+			# A daemon that could not bind its port dies just after up fails: give it 0.5 s.
+			ts_poll "$daemon" $((${EPOCHREALTIME/[.,]/} + 500000)) "$idle"
+			if (($?)); then
+				status="failed up $rc"
+				break
+			fi
+		fi
+		status='failed daemon'
+		wait "$daemon"
+		[[ $ts_mode == proxy ]] || break
+	done
+	unset -v ts_key
+	printf '%s\n' "$status"
+	while read -r line; (($? != 1)); do :; done
+	if [[ $status == joined* ]]; then
+		ts_spawn tailscale "--socket=$sock" logout
+		ts_poll "$pid" $((${EPOCHREALTIME/[.,]/} + 10000000)) "$idle"
+		if (($?)); then kill -KILL -- "-$pid"; fi
+		if ! wait "$pid"; then
+			printf 'dilu-env: warning: tailnet logout failed\n' >&"$err"
+			printf 'warn\n'
+		fi
+	fi
+	kill -TERM "$daemon"
+	ts_poll "$daemon" $((${EPOCHREALTIME/[.,]/} + 2000000)) "$idle" || kill -KILL -- "-$daemon"
+	wait "$daemon"
+}
+
+# Closes the control pipe and waits for the watchdog to log out and stop the daemon. Safe to call twice.
+ts_leave() {
+	local end l
+	[[ -n $ts_wd ]] || return 0
+	exec {ts_wd}>&-
+	ts_wd=
+	end=$((EPOCHSECONDS + 15))
+	while ((EPOCHSECONDS < end)); do
+		if IFS= read -r -t 1 -u "$ts_st" l; then
+			[[ $l != warn ]] || ts_record 'dilu-env: warning: tailnet logout failed'
+		else
+			(($? > 128)) || break
+		fi
+	done
+	exec {ts_st}<&-
+}
+
+# Joins the tailnet. Sets ts_mode and ts_port. Exits 69 when the join fails, 128+N on signal N.
+ts_join() {
+	local id capeff=0 k v end reply='' reason
+	id=${GITHUB_RUN_ID:-${CI_PIPELINE_ID:-}}
+	[[ $id =~ ^[0-9]{1,20}$ ]] || id=local
+	ts_mode=proxy
+	if [[ -e /dev/net/tun ]] && (: <>/dev/net/tun) 2>/dev/null; then
+		while read -r k v; do
+			if [[ $k == CapEff: ]]; then capeff=$((16#$v)); fi
+		done </proc/self/status
+		# Bit 12 is CAP_NET_ADMIN. The image has no iptables.
+		if ((capeff >> 12 & 1)); then ts_mode=tun ts_netfilter=--netfilter-mode=off; fi
+	fi
+	trap 'ts_sig=$((ts_sig ? ts_sig : 1))' HUP
+	trap 'ts_sig=$((ts_sig ? ts_sig : 2))' INT
+	trap 'ts_sig=$((ts_sig ? ts_sig : 15))' TERM
+	# Trapped, not ignored, so that children get the default back.
+	trap : PIPE
+	trap ts_leave EXIT
+	coproc TS_WD { ts_watchdog "$id"; }
+	# Plain copies of the pipe ends: bash drops the coprocess ones as soon as it exits.
+	exec {ts_wd}>&"${TS_WD[1]}" {ts_st}<&"${TS_WD[0]}"
+	exec {TS_WD[1]}>&- {TS_WD[0]}<&-
+	end=$((EPOCHSECONDS + 65))
+	while ((!ts_sig && EPOCHSECONDS < end)); do
+		IFS= read -r -t 0.2 -u "$ts_st" reply && break
+		(($? > 128)) || break
+	done
+	if ((!ts_sig)); then
+		if [[ $reply == 'joined '* ]]; then
+			ts_port=${reply#joined }
+			ts_say "dilu-env: tailnet joined ($ts_mode)"
+			return
+		fi
+		case $reply in
+		'failed timeout') reason=timeout ;;
+		'failed up '*) reason="tailscale up exit ${reply##* }" ;;
+		*)
+			reason='daemon did not start'
+			((EPOCHSECONDS < end)) || reason=timeout
+			;;
+		esac
+		ts_say "dilu-env: tailnet join failed: $reason"
+	fi
+	ts_leave
+	if ((ts_sig)); then exit $((128 + ts_sig)); fi
+	if ((ship)); then push_dilu; fi
+	exit 69
+}
+
+# Pushes the job="dilu" stream: the load warnings, the tailnet lines, then $1 when given.
+push_dilu() {
+	local i
+	LC_ALL=C
+	build_head dilu
+	if [[ -n $load_warns ]]; then
+		while IFS= read -r line; do
+			mask_line
+			loki_esc "$line"
+			loki_entry "$warn_us"
+		done <<<"$load_warns"
+	fi
+	for i in "${!ts_note[@]}"; do
+		line=${ts_note[i]}
+		mask_line
+		loki_esc "$line"
+		loki_entry "${ts_at[i]}"
+	done
+	if (($#)); then
+		line=$1
+		mask_line
+		loki_esc "$line"
+		loki_entry
+	fi
+	loki_flush
+}
+
 # Dump mode: bws runs `dilu-env -c "--dilu-dump [KEY...]"` as its --shell with --no-inherit-env,
 # so the environment holds only PATH, bash's own variables and the secrets. Print the secrets for
 # eval: the listed keys, each of which must exist unless marked `?`, or every secret when none are listed.
@@ -234,6 +441,11 @@ if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; t
 		case $name in DILU_LOKI_URL | DILU_LOKI_USER | DILU_LOKI_TOKEN) continue ;; esac
 		if [[ ! -v $name || ${!name@a} != *x* ]]; then
 			if ((${#want[@]} && !optional)); then die "secret $name not found" 65; fi
+			continue
+		fi
+		# The Tailscale key stays with dilu-env: not exported, not in DILU_NAMES.
+		if [[ $name == TAILSCALE_CI_OAUTH_SECRET ]]; then
+			printf 'ts_key=%q\n' "${!name}"
 			continue
 		fi
 		case $name in
@@ -280,6 +492,16 @@ if [[ ${1:-} == --dilu-run ]]; then
 		exec 8<&-
 		ship=1
 	fi
+	# A job can export these lower-case names; none may stay exported.
+	unset ts ts_key ts_sig ts_wd ts_st ts_mode ts_port ts_netfilter ts_note ts_at
+	ts=0 ts_key='' ts_sig=0 ts_wd='' ts_st='' ts_mode='' ts_port='' ts_netfilter='' ts_note=() ts_at=()
+	if [[ ${DILU_TS:-} == 1 ]]; then
+		{ IFS= read -r ts_key; } 2>/dev/null <&9 || die "tailnet handoff failed" 70
+		[[ -n $ts_key ]] || die "tailnet handoff failed" 70
+		exec 9<&-
+		ts=1
+	fi
+	unset DILU_TS
 	masks=()
 	for name in "${names[@]}"; do
 		# Mask each line of multi-line values; lines under 4 characters would mangle unrelated output.
@@ -288,6 +510,8 @@ if [[ ${1:-} == --dilu-run ]]; then
 		done <<<"${!name}"
 	done
 	if ((ship && ${#loki_token} >= 4)); then masks+=("$loki_token"); fi
+	# The command never gets the Tailscale key, so it is masked here and not registered with ::add-mask::.
+	if ((ts)); then masks+=("$ts_key"); fi
 	# Longest first, so masking a short secret never leaves part of a longer one exposed.
 	for ((i = 1; i < ${#masks[@]}; i++)); do
 		for ((j = i; j > 0 && ${#masks[j]} > ${#masks[j - 1]}; j--)); do
@@ -296,6 +520,7 @@ if [[ ${1:-} == --dilu-run ]]; then
 	done
 	if [[ ${GITHUB_ACTIONS:-} == true ]]; then
 		for v in "${masks[@]}"; do
+			[[ $v != "$ts_key" ]] || continue
 			v=${v//%/%25} v=${v//$'\r'/%0D}
 			printf '::add-mask::%s\n' "$v"
 		done
@@ -317,41 +542,95 @@ if [[ ${1:-} == --dilu-run ]]; then
 		printf 'dilu-env: output goes to Grafana Loki only: {job="dilu"%s}\n' "$v" >&2
 	fi
 	warn_us=${EPOCHREALTIME/[.,]/}
+	# Before the maskers start, so tailscaled never holds one of their pipes.
+	if ((ts)); then ts_join; fi
 	# The status of each stage must survive: the stdout masker comes from PIPESTATUS, the stderr masker
 	# (a process substitution on fd 4) from wait, so neither can be confused with the command's code.
 	set +e +o pipefail
-	exec 4> >(mask_stream stderr >&2)
-	errpid=$!
-	# Only the command gets its soft core limit back, after this subshell drops the Loki credentials
-	# and masks. No exec, so COMMAND may still be a bash builtin as before.
-	(
-		unset -v loki_url loki_user loki_token masks
-		ulimit -Sc "$core" 2>/dev/null || true
-		"$@"
-	) 2>&4 4>&- | mask_stream stdout 4>&-
-	status=("${PIPESTATUS[@]}")
-	exec 4>&-
-	err_status=0
-	wait "$errpid" || err_status=$?
+	if ((!ts)); then
+		exec 4> >(mask_stream stderr >&2)
+		errpid=$!
+		# Only the command gets its soft core limit back, after this subshell drops the Loki credentials
+		# and masks. No exec, so COMMAND may still be a bash builtin as before.
+		(
+			unset -v loki_url loki_user loki_token masks
+			ulimit -Sc "$core" 2>/dev/null || true
+			"$@"
+		) 2>&4 4>&- | mask_stream stdout 4>&-
+		status=("${PIPESTATUS[@]}")
+		cmd=${status[0]} out_status=${status[1]}
+		exec 4>&-
+		err_status=0
+		wait "$errpid" || err_status=$?
+	else
+		# The command runs as a job in its own process group, so signals can be trapped, forwarded and
+		# followed by the logout. The maskers ignore them and end when their input does.
+		if [[ $ts_mode == proxy ]]; then
+			for v in ALL_PROXY all_proxy HTTP_PROXY http_proxy HTTPS_PROXY https_proxy; do
+				if [[ -v $v ]]; then
+					ts_say "dilu-env: warning: the job's proxy variables are replaced for this command"
+					break
+				fi
+			done
+		fi
+		exec {idle}<> <(:)
+		exec 5> >(exec {ts_wd}>&- {ts_st}<&-; trap '' INT TERM HUP; mask_stream stdout)
+		outpid=$!
+		exec 4> >(exec {ts_wd}>&- {ts_st}<&- 5>&-; trap '' INT TERM HUP; mask_stream stderr >&2)
+		errpid=$!
+		set -m
+		(
+			# Without this a builtin COMMAND would start jobs outside the group that gets the signals.
+			set +m
+			exec {ts_wd}>&- {ts_st}<&- {idle}<&-
+			unset -v loki_url loki_user loki_token masks line v ts_key ts_note ts_at
+			ulimit -Sc "$core" 2>/dev/null || true
+			if [[ $ts_mode == proxy ]]; then
+				v=${NO_PROXY-}
+				if [[ -n ${no_proxy-} && ${no_proxy-} != "$v" ]]; then v+=${v:+,}$no_proxy; fi
+				v+=${v:+,}localhost,127.0.0.1,::1
+				export NO_PROXY="$v" no_proxy="$v" ALL_PROXY="socks5://127.0.0.1:$ts_port" all_proxy="socks5://127.0.0.1:$ts_port" \
+					HTTP_PROXY="http://127.0.0.1:$ts_port" http_proxy="http://127.0.0.1:$ts_port" \
+					HTTPS_PROXY="http://127.0.0.1:$ts_port" https_proxy="http://127.0.0.1:$ts_port"
+				unset -v v
+			fi
+			"$@"
+		) <&0 >&5 2>&4 4>&- 5>&- &
+		cmdpid=$!
+		set +m
+		while ((!ts_sig)) && kill -0 "$cmdpid" 2>/dev/null; do
+			read -r -t 0.1 -u "$idle"
+		done
+		if ((ts_sig)); then
+			kill "-$ts_sig" -- "-$cmdpid" 2>/dev/null
+			end=$((${EPOCHREALTIME/[.,]/} + 2000000))
+			while kill -0 -- "-$cmdpid" 2>/dev/null && ((${EPOCHREALTIME/[.,]/} < end)); do
+				read -r -t 0.1 -u "$idle"
+			done
+			kill -KILL -- "-$cmdpid" 2>/dev/null
+		fi
+		wait "$cmdpid" 2>/dev/null
+		cmd=$?
+		ts_leave
+		exec 4>&- 5>&-
+		out_status=0 err_status=0
+		# After a signal, a process that left the command's group may hold a masker open: wait 1 s only.
+		if ((ts_sig)); then
+			end=$((${EPOCHREALTIME/[.,]/} + 1000000))
+			while { kill -0 "$outpid" || kill -0 "$errpid"; } 2>/dev/null && ((${EPOCHREALTIME/[.,]/} < end)); do
+				read -r -t 0.1 -u "$idle"
+			done
+		fi
+		if ((!ts_sig)) || ! kill -0 "$outpid" 2>/dev/null; then wait "$outpid" || out_status=$?; fi
+		if ((!ts_sig)) || ! kill -0 "$errpid" 2>/dev/null; then wait "$errpid" || err_status=$?; fi
+	fi
 	set -e -o pipefail
-	cmd=${status[0]}
+	# A signal to dilu-env wins over the command's own status.
+	if ((ts_sig)); then cmd=$((128 + ts_sig)); fi
 	if ((!ship)); then exit "$cmd"; fi
 	ship_failed=0
-	if ((status[1] || err_status)); then ship_failed=1; fi
-	LC_ALL=C
-	build_head dilu
-	if [[ -n $load_warns ]]; then
-		while IFS= read -r line; do
-			mask_line
-			loki_esc "$line"
-			loki_entry "$warn_us"
-		done <<<"$load_warns"
-	fi
-	line="dilu-env: command exited with status $cmd"
-	mask_line
-	loki_esc "$line"
-	loki_entry
-	loki_flush
+	if ((out_status || err_status)); then ship_failed=1; fi
+	push_dilu "dilu-env: command exited with status $cmd"
 	printf 'dilu-env: command exited with status %s\n' "$cmd" >&2
 	if ((failed)); then ship_failed=1; fi
 	exit $((cmd ? cmd : ship_failed ? 69 : 0))
@@ -361,8 +640,8 @@ if [[ ${1:-} == -- ]]; then shift; fi
 (($#)) || die "no command given"
 [[ -n ${BWS_ACCESS_TOKEN:-} ]] || die "BWS_ACCESS_TOKEN is not set"
 list=${DILU_KEYS:-}
-# Job-supplied Loki values and handoff signal must not steer where logs go or fake the handoff.
-unset DILU_KEYS DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN DILU_SHIP warns
+# Job-supplied Loki values and handoff signals must not steer where logs go or fake a handoff.
+unset DILU_KEYS DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN DILU_SHIP warns TAILSCALE_CI_OAUTH_SECRET DILU_TS ts_key
 # Flatten newlines too: read stops at the first one, and a YAML block scalar has several.
 read -r -a keys <<<"${list//[$',\t\r\n']/ }"
 [[ -z $list || ${#keys[@]} -gt 0 ]] || die "DILU_KEYS lists no keys"
@@ -394,6 +673,13 @@ if loki_check; then
 	export DILU_SHIP=1
 fi
 unset DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN warns
+if [[ -v ts_key ]]; then
+	# A subshell, so the byte-based LC_ALL=C does not reach the command.
+	(LC_ALL=C && [[ $ts_key == tskey-client-?* && $ts_key != *['?'[:space:]]* ]]) || die "TAILSCALE_CI_OAUTH_SECRET is invalid" 65
+	exec 9< <(printf '%s\n' "$ts_key")
+	export DILU_TS=1
+	unset ts_key
+fi
 # exec replaces /proc/self/environ, so COMMAND's ancestors no longer show the token.
 export DILU_CORE=$core
 exec "$0" --dilu-run "$@"

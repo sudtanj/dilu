@@ -99,6 +99,9 @@ jobs:
       - name: TLS through the image's curl
         run: make check-tls IMAGE=dilu-runner:ci
 
+      - name: A missing TUN device fails make test in CI
+        run: tests/check-tun.sh
+
       - name: Size budget boundary
         run: tests/check-size.sh
 

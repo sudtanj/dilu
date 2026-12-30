@@ -4,7 +4,7 @@ SHELL_FILES := bin/dilu-env bin/tail tests/run.sh tests/fake/bws tests/fake/curl
 	tests/fake/tailscale tests/fake/gh tests/check-tailscale.sh tests/check-tailscale-sum.sh \
 	tests/check-size.sh tests/check-tun.sh tests/check-main-run.sh
 
-.PHONY: lint image test check-size check-curl check-tls check-tailscale check-tailscale-sum
+.PHONY: lint image test check-size check-curl check-tls check-tailscale check-tailscale-sum check-tun-device
 
 lint:
 	shellcheck $(SHELL_FILES)
@@ -12,11 +12,22 @@ lint:
 image:
 	docker build -t $(IMAGE) .
 
-# Runs the suite inside the image, with the fake bws mounted over the real one.
-test:
-	docker run --rm -v "$(CURDIR)/tests:/t:ro" -v "$(CURDIR)/tests/fake/bws:/usr/local/bin/bws:ro" \
-		-v "$(CURDIR)/tests/fake/curl:/usr/local/libexec/dilu/curl:ro" \
-		$(if $(BODIES_DIR),-v "$(BODIES_DIR):/bodies") $(IMAGE) bash /t/run.sh
+# The fakes are mounted over the real binaries. tailscale is a symlink to tailscaled, so one fake serves both.
+TEST_RUN = docker run --rm -v "$(CURDIR)/tests:/t:ro" -v "$(CURDIR)/tests/fake/bws:/usr/local/bin/bws:ro" \
+	-v "$(CURDIR)/tests/fake/curl:/usr/local/libexec/dilu/curl:ro" \
+	-v "$(CURDIR)/tests/fake/tailscale:/usr/local/libexec/dilu/tailscaled:ro" \
+	-v "$(CURDIR)/.github/workflows:/.github/workflows:ro"
+
+# Runs the suite inside the image, then the TUN tests as root and as the image's user.
+test: check-tun-device
+	$(TEST_RUN) $(if $(BODIES_DIR),-v "$(BODIES_DIR):/bodies") $(IMAGE) bash /t/run.sh
+	@[ ! -e "$(TUN_DEVICE)" ] || { set -ex; \
+		$(TEST_RUN) --user 0 --cap-add=NET_ADMIN --device=$(TUN_DEVICE) $(IMAGE) bash /t/run.sh tun; \
+		$(TEST_RUN) --user 65532 --cap-add=NET_ADMIN --device=$(TUN_DEVICE) $(IMAGE) bash /t/run.sh tun-nocap; }
+
+check-tun-device:
+	@[ -e "$(TUN_DEVICE)" ] || if [ "$$CI" = true ]; then echo "TUN device $(TUN_DEVICE) is missing" >&2; exit 1; \
+		else echo "skipping the TUN tests: no $(TUN_DEVICE)"; fi
 
 # SIZE overrides the measured size, for tests/check-size.sh. .Size depends on the storage driver.
 check-size:
