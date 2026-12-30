@@ -213,9 +213,10 @@ func TestConfigPasswordRequired(t *testing.T) {
 func certPin(t *testing.T) string {
 	t.Helper()
 	cert := &ssh.Certificate{
-		Key:         newSigner(t, "ed25519").PublicKey(),
-		CertType:    ssh.HostCert,
-		ValidBefore: ssh.CertTimeInfinity,
+		Key:             newSigner(t, "ed25519").PublicKey(),
+		CertType:        ssh.HostCert,
+		ValidPrincipals: []string{"cert.invalid"},
+		ValidBefore:     ssh.CertTimeInfinity,
 	}
 	if err := cert.SignCert(rand.Reader, newSigner(t, "ed25519")); err != nil {
 		t.Fatal(err)

@@ -82,7 +82,11 @@ func stepArgs(t *testing.T, addr string) []string {
 	return []string{"--host", host, "--port", port, "--user", testUser, "--command", "bash -s"}
 }
 
-func pinFor(s *fakeSSHD) string { return pinLine(s.hostKey.PublicKey()) }
+// pinFor also starts s: call it after the fields are set.
+func pinFor(s *fakeSSHD) string {
+	s.start()
+	return pinLine(s.hostKey.PublicKey())
+}
 
 // AC 1, 2, 4, 7: the health script of the spec, through both network modes.
 func TestBinaryRunsScript(t *testing.T) {
@@ -168,6 +172,7 @@ func TestBinaryRejectsBeforeNetwork(t *testing.T) {
 // AC 6 through the real binary.
 func TestBinaryWrongHostKey(t *testing.T) {
 	sshd := newFakeSSHD(t, "ed25519")
+	sshd.start()
 	pin := pinLine(newSigner(t, "ed25519").PublicKey())
 	p := start(t, stepEnv(pin, newFakeSOCKS(t).addr()), nil, stepArgs(t, sshd.addr())...)
 	if code := p.wait(t); code != 202 || len(sshd.attempts()) != 0 {

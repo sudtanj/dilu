@@ -31,6 +31,7 @@ type sshdSession struct {
 type fakeSSHD struct {
 	ln      net.Listener
 	hostKey ssh.Signer
+	serving sync.Once
 
 	password      string
 	banner        string
@@ -98,11 +99,14 @@ func newFakeSSHD(t *testing.T, keyType string) *fakeSSHD {
 			c.Close()
 		}
 	})
-	go s.accept()
 	return s
 }
 
 func (s *fakeSSHD) addr() string { return s.ln.Addr().String() }
+
+// start begins accepting. It is separate from newFakeSSHD so that a test can set the fields first
+// without a data race; the listener queues an early connection.
+func (s *fakeSSHD) start() { s.serving.Do(func() { go s.accept() }) }
 
 func (s *fakeSSHD) accept() {
 	for {

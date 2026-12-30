@@ -230,6 +230,7 @@ func newEnvKey(t *testing.T, keyType string) *env {
 func (e *env) run() int { return e.runCtx(context.Background()) }
 
 func (e *env) runCtx(ctx context.Context) int {
+	e.sshd.start()
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	return execute(ctx, e.a)
