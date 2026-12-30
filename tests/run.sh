@@ -24,21 +24,269 @@ run_env() {
 }
 
 # The image has no `env`; run COMMAND in a subshell with only the given variables exported.
-clean_env() {
-	(
-		local line name
-		# The image's bash has no compgen; read the exported names from `export -p` instead.
-		while IFS= read -r line; do
-			name=${line#declare -x }
-			name=${name%%=*}
-			[[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && unset "$name" 2>/dev/null
-		done < <(export -p)
-		while [[ $1 == *=* ]]; do export "${1?}"; shift; done
-		exec "$@"
-	)
+clean_env() { (clean_exec "$@"); }
+
+# Replaces the current shell, so call it only in a subshell (or with &, to get the command's own pid).
+clean_exec() {
+	local line name
+	# The image's bash has no compgen; read the exported names from `export -p` instead.
+	while IFS= read -r line; do
+		name=${line#declare -x }
+		name=${name%%=*}
+		[[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && unset "$name" 2>/dev/null
+	done < <(export -p)
+	while [[ $1 == *=* ]]; do export "${1?}"; shift; done
+	exec "$@"
 }
 
 base=(BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS=DB_PASS=$SECRET1 API_KEY=$SECRET2")
+
+# --- Tailnet: helpers ---
+# Each test is named ts-ACn: after the acceptance criterion in docs/plans/tailscale/spec.md. The fake
+# (tests/fake/tailscale) records every call and event under a fresh prefix per test.
+TSKEY="tskey-""client-placeholder0001" # split so a secret scanner does not read a key here
+TSD=/usr/local/libexec/dilu/tailscaled
+TSC=/usr/local/libexec/dilu/tailscale
+tsline='dilu-env: tailnet joined (proxy)'
+ts_root=/tmp
+for d in "${TMPDIR:-}" /tmp /dev/shm "${HOME:-}"; do
+	if [[ -n $d && -d $d && -w $d ]]; then ts_root=$d; break; fi
+done
+ts_n=0 ts_ok=0 ts_pid=0
+exec {idle}<> <(:)
+nap() { read -r -t "$1" -u "$idle" || :; }
+now_us() { us=${EPOCHREALTIME/[.,]/}; }
+
+# ts_new: fresh $prefix, its Bitwarden pairs ($sec, default: the key and DB_PASS) and $ts_env.
+ts_new() {
+	ts_n=$((ts_n + 1))
+	prefix=$ts_root/dilu-ts$$-$ts_n
+	printf '%s\n' "${sec-TAILSCALE_CI_OAUTH_SECRET=$TSKEY DB_PASS=$SECRET1}" >"$prefix.secrets"
+	: >"$prefix.events"
+	ts_env=(BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS_FILE=$prefix.secrets" "FAKE_TS_PREFIX=$prefix" "FAKE_CURL_DIR_PREFIX=$prefix.curl")
+}
+
+# ts_run [ENV...] -- COMMAND...: run_env with a fresh prefix. Sets $out, $code, $prefix.
+ts_run() {
+	local svars=()
+	ts_new
+	while [[ $1 != -- ]]; do svars+=("$1"); shift; done
+	shift
+	run_env "${ts_env[@]}" "${svars[@]}" -- "$@"
+}
+
+# ts_bg [ENV...] -- COMMAND...: the same in the background in its own process group, output in
+# $prefix.out. Sets $ts_pid, which is dilu-env's own pid.
+ts_bg() {
+	local svars=()
+	ts_new
+	while [[ $1 != -- ]]; do svars+=("$1"); shift; done
+	shift
+	set -m
+	clean_exec PATH="$PATH" "${ts_env[@]}" "${svars[@]}" dilu-env "$@" >"$prefix.out" 2>&1 </dev/null &
+	ts_pid=$!
+	set +m
+}
+
+# ts_count EVENT: sets $n to the number of such events.
+ts_count() {
+	local e
+	n=0
+	while read -r e _; do
+		if [[ $e == "$1" ]]; then n=$((n + 1)); fi
+	done <"$prefix.events"
+}
+
+# ts_field EVENT K: sets $field to field K (3 time, 4 socket, 5 pid, 6 port) of the first such event.
+ts_field() {
+	local -a f
+	field=''
+	while read -r -a f; do
+		if [[ ${f[0]} == "$1" ]]; then
+			field=${f[$2 - 1]}
+			return 0
+		fi
+	done <"$prefix.events"
+	return 1
+}
+
+# ts_order: sets $order to the event names, space separated.
+ts_order() {
+	local e
+	order=''
+	while read -r e _; do order+="$e "; done <"$prefix.events"
+	order=${order% }
+}
+
+# ts_wait EVENT SECS
+ts_wait() {
+	local i
+	for ((i = 0; i < $2 * 10; i++)); do
+		ts_count "$1"
+		((n)) && return 0
+		nap 0.1
+	done
+	return 1
+}
+
+# ts_calls ROLE: sets $calls_of to the call numbers of tailscaled, up or logout.
+ts_calls() {
+	local i r
+	calls_of=()
+	for ((i = 1; ; i++)); do
+		[[ -e $prefix.$i.name ]] || break
+		r=
+		read -r r <"$prefix.$i.name" || true
+		if [[ $r == "$1" ]]; then calls_of+=("$i"); fi
+	done
+}
+
+# ts_argv ROLE [K]: sets $av to the argv of the K-th (default first) call of ROLE.
+ts_argv() {
+	av=()
+	ts_calls "$1"
+	local i=${calls_of[${2:-1} - 1]-}
+	[[ -n $i ]] || return 1
+	mapfile -t av <"$prefix.$i.argv"
+}
+
+# has WORD: $av holds WORD as one argument.
+has() {
+	local a
+	for a in "${av[@]}"; do
+		if [[ $a == "$1" ]]; then return 0; fi
+	done
+	return 1
+}
+
+# lines_with TEXT: sets $n to the number of lines of $out that contain TEXT.
+lines_with() {
+	local l
+	n=0
+	while IFS= read -r l; do
+		if [[ $l == *"$1"* ]]; then n=$((n + 1)); fi
+	done <<<"$out"
+}
+
+# No Tailscale process of ours is left.
+no_ts_proc() {
+	local f a
+	local -a args
+	for f in /proc/[0-9]*/cmdline; do
+		mapfile -d '' args 2>/dev/null <"$f" || continue
+		for a in "${args[@]}"; do
+			if [[ $a == "$TSD" || $a == "$TSC" ]]; then return 1; fi
+		done
+	done
+	return 0
+}
+
+alive() {
+	local k v
+	while read -r k v _; do
+		if [[ $k == State: ]]; then
+			[[ $v != Z ]]
+			return
+		fi
+	done 2>/dev/null <"/proc/$1/status"
+	return 1
+}
+
+# ts_reap SECS: wait for $ts_pid, killing its group after SECS. Sets $code, $out and $took (ms).
+ts_reap() {
+	local t0 i
+	now_us
+	t0=$us
+	for ((i = 0; i < $1 * 10; i++)); do
+		alive "$ts_pid" || break
+		nap 0.1
+	done
+	if alive "$ts_pid"; then
+		kill -KILL -- "-$ts_pid" 2>/dev/null
+		wait "$ts_pid" 2>/dev/null
+		code=timeout
+	else
+		wait "$ts_pid" 2>/dev/null
+		code=$?
+	fi
+	now_us
+	took=$(((us - t0) / 1000))
+	IFS= read -r -d '' out <"$prefix.out" || true
+}
+
+# The positive control: every "nothing happens" test below also requires that a join can happen.
+ts_control() {
+	ts_run -- bash -c 'echo ran'
+	local starts stops
+	ts_count start
+	starts=$n
+	ts_count stop
+	stops=$n
+	[[ $code == 0 && $out == "$tsline"$'\n'ran && $starts == 1 && $stops == 1 ]] && ts_ok=1
+}
+
+# ck STATUS NAME: pass when STATUS is 0.
+ck() { if (($1 == 0)); then pass "$2"; else fail "$2 ($code: ${out:0:400})"; fi; }
+
+# need NAME: fail at once, rather than after a long wait, when no join happens at all.
+need() {
+	((ts_ok)) && return 0
+	fail "$1 (the control step did not join the tailnet)"
+	return 1
+}
+
+# The command side of a test appends its own event, so the order against the fakes' events is visible.
+mark='printf "cmd - %s - %s -\n" "${EPOCHREALTIME/,/.}" "$$" >>"$FAKE_TS_PREFIX.events"'
+# Records its pid and stays up, for signals.
+stay="$mark"'; read -r -t 30 <> <(:) || :'
+
+# --- Tailnet AC17: TUN, run by `make test` in its own containers ---
+if [[ ${1:-} == tun || ${1:-} == tun-nocap ]]; then
+	capeff=0
+	while read -r k v; do
+		if [[ $k == CapEff: ]]; then capeff=$((16#$v)); fi
+	done </proc/self/status
+	show='for v in ALL_PROXY all_proxy HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy; do echo "$v=${!v-unset}"; done'
+	plain=$'ALL_PROXY=unset\nall_proxy=unset\nHTTP_PROXY=unset\nhttp_proxy=unset\nHTTPS_PROXY=unset\nhttps_proxy=unset\nNO_PROXY=unset\nno_proxy=unset'
+	if [[ $1 == tun ]]; then
+		if [[ -e /dev/net/tun ]] && ((capeff >> 12 & 1)); then pass "ts-AC17 tun: the container has the device and CAP_NET_ADMIN"; else fail "ts-AC17 tun: the container has the device and CAP_NET_ADMIN"; fi
+
+		ts_run -- bash -c "$show"
+		ts_argv tailscaled
+		daemon="${av[*]}"
+		ts_argv up
+		[[ $code == 0 && $out == "dilu-env: tailnet joined (tun)"$'\n'"$plain" && $daemon != *--tun=* && $daemon != *--socks5* && $daemon != *--outbound* && $daemon == *--state=mem:* ]] && has --netfilter-mode=off && has --shields-up
+		ck $? "ts-AC17 tun: TUN mode, up gets --netfilter-mode=off, no proxy variable set"
+
+		ts_run HTTP_PROXY=http://proxy.invalid:1 NO_PROXY=a.example -- bash -c 'echo "$HTTP_PROXY $NO_PROXY ${ALL_PROXY-unset}"'
+		[[ $code == 0 && $out == "dilu-env: tailnet joined (tun)"$'\n''http://proxy.invalid:1 a.example unset' ]]
+		ck $? "ts-AC17 tun: the job's own proxy variables stay, with no warning"
+
+		ts_run FAKE_TS_UP_EXIT=1 -- bash -c 'echo ran'
+		ts_count start
+		starts=$n
+		ts_argv tailscaled
+		[[ $code == 69 && $out == 'dilu-env: tailnet join failed: tailscale up exit 1' && $starts == 1 && ${av[*]} != *userspace* ]] && no_ts_proc
+		ck $? "ts-AC17 tun: up failing exits 69 with one daemon start and no userspace attempt"
+
+		ts_run FAKE_TS_DAEMON_EXIT=always -- bash -c 'echo ran'
+		ts_count start
+		[[ $code == 69 && $out == 'dilu-env: tailnet join failed: daemon did not start' && $n == 1 ]]
+		ck $? "ts-AC17 tun: a daemon that exits is not retried on another port or mode"
+	else
+		if [[ -e /dev/net/tun ]] && ((EUID != 0 && !(capeff >> 12 & 1))); then pass "ts-AC17 nocap: the container has the device and no capability"; else fail "ts-AC17 nocap: the container has the device and no capability"; fi
+		ts_run -- bash -c 'echo "${ALL_PROXY-unset}"'
+		ts_argv tailscaled
+		[[ $code == 0 && $out == "$tsline"$'\n''socks5://127.0.0.1:'* ]] && has --tun=userspace-networking
+		ck $? "ts-AC17 nocap: uid 65532 with the device and no capability uses userspace mode"
+	fi
+	if ((failures)); then
+		printf '%d test(s) failed\n' "$failures"
+		exit 1
+	fi
+	printf 'all %s tests passed\n' "$1"
+	exit 0
+fi
 
 # --- Fail closed: input and bws errors ---
 run_env FAKE_BWS_SECRETS=A=abcd1234 -- bash -c 'echo ran'
@@ -590,8 +838,6 @@ ship_run() {
 	run_env BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS_FILE=$prefix.secrets" "FAKE_CURL_DIR_PREFIX=$prefix" "${svars[@]}" -- "$@"
 }
 
-# ck STATUS NAME: pass when STATUS is 0.
-ck() { if (($1 == 0)); then pass "$2"; else fail "$2 ($code: ${out:0:400})"; fi; }
 
 # rd VAR FILE: read a whole file, trailing newlines kept.
 rd() { IFS= read -r -d '' "$1" <"$2" || true; }
@@ -1424,6 +1670,731 @@ run_env BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS=GCP_SA_KEY=not-json GCP_PROJECT_I
 	"DILU_KEYS=GCP_SA_KEY,GCP_PROJECT_ID,GCP_ZONE,GCP_VM_NAME" -- dilu-gcp-ssh --command x
 [[ $code == 200 && $out == *'GCP_SA_KEY'* && $out != *not-json* ]]
 ck $? "gcp-ssh under dilu-env: exit 200 passes through"
+
+
+# --- Tailnet ---
+ts_control
+if ((ts_ok)); then pass "ts-AC1: control: a step with the key joins, runs the command and stops the daemon"; else fail "ts-AC1: control: a step with the key joins, runs the command and stops the daemon ($code: $out)"; fi
+
+# ts_env_clean: every recorded call ran under exec -c, so only what bash itself adds is exported.
+ts_env_clean() {
+	local f l v
+	for f in "$prefix".*.env; do
+		while IFS= read -r l; do
+			[[ -n $l ]] || continue
+			v=${l#declare -x }
+			v=${v%%=*}
+			case $v in PWD | OLDPWD | SHLVL | _) ;; *) return 1 ;; esac
+		done <"$f"
+	done
+	return 0
+}
+
+# --- ts-AC1: flags, order, exit code ---
+ts_run GITHUB_RUN_ID=123 -- bash -c "$mark"'; echo ran; exit 7'
+ts_order
+[[ $code == 7 && $out == "$tsline"$'\n'ran && $order == 'start up joined cmd logout stop' ]] && no_ts_proc
+ck $? "ts-AC1: daemon, up, command, logout, stop in that order, and the command's code ($order)"
+
+ts_argv tailscaled
+sock='' p1='' p2=''
+for a in "${av[@]}"; do
+	case $a in
+	--socket=*) sock=${a#*=} ;;
+	--socks5-server=127.0.0.1:*) p1=${a##*:} ;;
+	--outbound-http-proxy-listen=127.0.0.1:*) p2=${a##*:} ;;
+	esac
+done
+((${#av[@]} == 6)) && has --state=mem: && has --no-logs-no-support && has --tun=userspace-networking &&
+	[[ $sock =~ ^/tmp/dilu-ts-[0-9]+-[0-9]+\.sock$ && $p1 == "$p2" && $p1 =~ ^[0-9]+$ ]] && ((p1 >= 10000 && p1 < 30000))
+ck $? "ts-AC1: tailscaled gets exactly the userspace flags, its own socket and one proxy port (${av[*]})"
+
+ts_argv up
+((${#av[@]} == 8)) && has "--socket=$sock" && has up && has --advertise-tags=tag:ci && has --hostname=ci-123 &&
+	has --accept-routes=false && has --accept-dns=false && has --shields-up && [[ ${av[*]} =~ --auth-key=file:/(dev|proc/self)/fd/[0-9]+ ]]
+ck $? "ts-AC1: up gets exactly the join flags, no --netfilter-mode in userspace mode (${av[*]})"
+
+ts_argv logout
+((${#av[@]} == 2)) && has "--socket=$sock" && has logout && ts_env_clean
+ck $? "ts-AC1: logout uses the same socket; daemon, up and logout start with an empty environment"
+
+for case_ in 'CI_PIPELINE_ID=456|ci-456' '|ci-local' 'GITHUB_RUN_ID=abc|ci-local' 'GITHUB_RUN_ID=12 3|ci-local' \
+	'GITHUB_RUN_ID=12345678901234567890|ci-12345678901234567890' 'GITHUB_RUN_ID=123456789012345678901|ci-local' \
+	'GITHUB_RUN_ID=--exit-node=x|ci-local'; do
+	id=${case_%|*} host=${case_#*|}
+	id_env=()
+	[[ -z $id ]] || id_env=("$id")
+	ts_run "${id_env[@]}" -- bash -c ':'
+	ts_argv up
+	[[ $code == 0 ]] && has "--hostname=$host"
+	ck $? "ts-AC1: run id '$id' gives --hostname=$host"
+done
+
+for n_ in 0 1 2 42 126 255; do
+	ts_run -- bash -c "exit $n_"
+	ts_count stop
+	[[ $code == "$n_" ]] && ((n == 1 && ts_ok))
+	ck $? "ts-AC9: exit $n_ passes through a joined step"
+	ts_run FAKE_TS_LOGOUT=fail -- bash -c "exit $n_"
+	lines_with 'dilu-env: warning: tailnet logout failed'
+	[[ $code == "$n_" ]] && ((n == 1)) && no_ts_proc
+	ck $? "ts-AC11: exit $n_ is kept when logout fails, one warning"
+done
+
+ts_run -- bash -c 'kill -TERM $$'
+ts_order
+[[ $code == 143 && $order == 'start up joined logout stop' ]]
+ck $? "ts-AC9: a command killed by SIGTERM exits 143 after logout and stop ($order)"
+
+ts_run -- no-such-command-xyz
+ts_count logout
+[[ $code == 127 ]] && ((n == 1)) && no_ts_proc
+ck $? "ts-AC9: command not found exits 127 after logout"
+
+ts_run -- echo builtin-ran
+[[ $code == 0 && $out == "$tsline"$'\n'builtin-ran ]]
+ck $? "ts-AC1: COMMAND may be a builtin in a joined step"
+
+# Same bytes through a joined step as through a step that does not join.
+relay='printf "<%s>" "$@"; while IFS= read -r l || [[ -n $l ]]; do printf "[%s]" "$l"; done'
+hostile=('a b' "c'd" 'e"f' '$HOME' '$(echo x)' '*' '' '-n' '--' '\' $'two\nlines')
+feed=$'  one \\ two\n\n*\nlast without newline'
+ts_run DILU_KEYS=DB_PASS -- bash -c "$relay" _ "${hostile[@]}" <<<"$feed"
+plain_out=$out plain_code=$code
+ts_run -- bash -c "$relay" _ "${hostile[@]}" <<<"$feed"
+[[ $code == "$plain_code" && $out == "$tsline"$'\n'"$plain_out" && $out == *'[last without newline]'* ]]
+ck $? "ts-AC1: arguments and stdin reach a joined command unchanged"
+
+# A consumer's step as the CI vendor starts it: a custom shell, its env block and a script file.
+sec="TAILSCALE_CI_OAUTH_SECRET=$TSKEY DB_HOST=placeholder-db-host DB_PASSWORD=$SECRET1" \
+	ts_run GITHUB_ACTIONS=true GITHUB_RUN_ID=987 "DILU_KEYS=TAILSCALE_CI_OAUTH_SECRET DB_HOST DB_PASSWORD" -- \
+	bash --noprofile --norc -euo pipefail <(printf '%s\n' 'echo "host=$DB_HOST key=${TAILSCALE_CI_OAUTH_SECRET-unset}"' 'false | true' 'echo not-reached')
+ts_order
+[[ $code == 1 && $out == *"$tsline"$'\n''host=*** key=unset' && $out != *not-reached* && $out != *"::add-mask::$TSKEY"* && $order == 'start up joined logout stop' ]]
+ck $? "ts-AC1: simulated GitHub step joins, runs the script with its flags, leaves on failure ($order)"
+
+# --- ts-AC2, AC3, AC4: exactly when a step joins ---
+for case_ in '|yes|join' '|no|none' 'DB_PASS|yes|none' 'DB_PASS|no|none' 'TAILSCALE_CI_OAUTH_SECRET DB_PASS|yes|join' \
+	'TAILSCALE_CI_OAUTH_SECRET? DB_PASS|yes|join' 'TAILSCALE_CI_OAUTH_SECRET DB_PASS|no|65' 'TAILSCALE_CI_OAUTH_SECRET? DB_PASS|no|none'; do
+	IFS='|' read -r list has_key want <<<"$case_"
+	pairs="DB_PASS=$SECRET1"
+	[[ $has_key == no ]] || pairs+=" TAILSCALE_CI_OAUTH_SECRET=$TSKEY"
+	sec=$pairs ts_run "DILU_KEYS=$list" -- bash -c 'echo "key=${TAILSCALE_CI_OAUTH_SECRET-unset} proxy=${ALL_PROXY-unset}"'
+	ts_calls tailscaled
+	daemons=${#calls_of[@]}
+	case $want in
+	join) [[ $code == 0 && $daemons == 1 && $out == "$tsline"$'\n''key=unset proxy=socks5://127.0.0.1:'* ]] ;;
+	none) [[ $code == 0 && $daemons == 0 && $out == 'key=unset proxy=unset' ]] && ((ts_ok)) && [[ ! -e $prefix.1.name ]] ;;
+	65) [[ $code == 65 && $daemons == 0 && $out == 'dilu-env: secret TAILSCALE_CI_OAUTH_SECRET not found' ]] && ((ts_ok)) ;;
+	esac
+	case $want in join) ac=1 ;; none) ac=2 ;; 65) ac=3 ;; esac
+	ck $? "ts-AC$ac: DILU_KEYS='$list', secret readable: $has_key, result $want"
+done
+
+sec="DB_PASS=$SECRET1" ts_run HTTP_PROXY=http://proxy.invalid:1 NO_PROXY=a.example -- bash -c 'echo "$HTTP_PROXY $NO_PROXY ${ALL_PROXY-unset}"'
+[[ $code == 0 && $out == 'http://proxy.invalid:1 a.example unset' ]] && ((ts_ok))
+ck $? "ts-AC2: a step that does not join keeps the job's proxy variables and prints no line"
+
+for list in '' 'DB_PASS TAILSCALE_CI_OAUTH_SECRET?'; do
+	sec="DB_PASS=$SECRET1" ts_run "DILU_KEYS=$list" "TAILSCALE_CI_OAUTH_SECRET=$TSKEY" "ts_key=$TSKEY" -- \
+		bash -c 'echo "key=${TAILSCALE_CI_OAUTH_SECRET-unset}"'
+	[[ $code == 0 && $out == key=unset && ! -e $prefix.1.name ]] && ((ts_ok))
+	ck $? "ts-AC4: a job-planted key does not join and is hidden (DILU_KEYS='$list')"
+done
+ts_run "TAILSCALE_CI_OAUTH_SECRET=planted-value" -- bash -c ':'
+k=
+ts_calls up
+[[ -z ${calls_of[0]-} ]] || IFS= read -r -d '' k <"$prefix.${calls_of[0]}.key"
+[[ $code == 0 && $k == "$TSKEY?"* ]]
+ck $? "ts-AC4: Bitwarden's key is used over a job variable of the same name"
+
+sec="DB_PASS=$SECRET1" ts_run DILU_TS=1 -- bash -c 'echo "ts=${DILU_TS-unset}"'
+[[ $code == 0 && $out == ts=unset && ! -e $prefix.1.name ]] && ((ts_ok))
+ck $? "ts-AC4: a job's DILU_TS=1 with no key runs without joining"
+
+ts_run DILU_TS=1 -- --dilu-run bash -c 'echo ran'
+[[ $code == 70 && $out == 'dilu-env: tailnet handoff failed' && ! -e $prefix.1.name ]]
+ck $? "ts-AC4: DILU_TS=1 with no fd 9 exits 70 before the command"
+ts_run DILU_TS=1 -- --dilu-run bash -c 'echo ran' 9</dev/null
+[[ $code == 70 && $out == 'dilu-env: tailnet handoff failed' ]]
+ck $? "ts-AC4: DILU_TS=1 with an empty fd 9 exits 70 before the command"
+
+# --- ts-AC5 and AC26: where the key goes ---
+ts_run GITHUB_ACTIONS=true -- bash -c 'IFS= read -r l <"$FAKE_BWS_SECRETS_FILE"; l=${l#*=}; echo "seen:${l%% *}"; echo "env:${TAILSCALE_CI_OAUTH_SECRET-unset}"'
+keys_ok=1
+ts_calls up
+((${#calls_of[@]} == 1)) || keys_ok=0
+for i in "${calls_of[@]}"; do
+	k=$(<"$prefix.$i.key")
+	[[ $k == "$TSKEY?ephemeral=true&preauthorized=true" ]] || keys_ok=0
+done
+((keys_ok)) && [[ $code == 0 ]]
+ck $? "ts-AC5: up reads the key with both query parameters from the --auth-key pipe"
+leak=''
+for f in "$prefix".*.argv "$prefix".*.env; do
+	rd t "$f"
+	[[ $t != *"$TSKEY"* ]] || leak+=" ${f##*/}"
+done
+[[ -z $leak && -e $prefix.1.argv && $out == *'seen:***'*'env:unset'* && $out != *"$TSKEY"* ]]
+out="$leak $out" ck $? "ts-AC5: the key is in no argv or environment of tailscale, masked in output, not in the command env"
+[[ $out == *"::add-mask::$SECRET1"* && $out != *"::add-mask::$TSKEY"* ]] && ((ts_ok))
+ck $? "ts-AC26: GitHub add-mask covers the other secrets and never the key"
+
+# A builtin command sees every shell variable of the subshell it runs in. The prefix is written as two
+# strings so neither this text nor output masking can hide a copy.
+leakscan='declare -p | while IFS= read -r l; do if [[ $l == *"tskey-""client-"* ]]; then echo "LEAK ${l%%=*}"; fi; if [[ $l == *DB_PASS* ]]; then echo saw; fi; done; echo scanned'
+for mode in plain ship; do
+	s="TAILSCALE_CI_OAUTH_SECRET=$TSKEY DB_PASS=$SECRET1"
+	[[ $mode == plain ]] || s+=" $loki_keys"
+	sec=$s ts_run -- eval "$leakscan"
+	if [[ $mode == ship ]]; then
+		con=$out p=$prefix
+		prefix=$p.curl
+		shipped stdout
+		prefix=$p
+		out=$con$'\n'$so
+	fi
+	[[ $code == 0 && $out == *saw* && $out == *scanned* && $out != *LEAK* && $out == *'tailnet joined'* ]]
+	ck $? "ts-AC26: declare -p in a joined builtin shows no copy of the key ($mode)"
+done
+
+# --- ts-AC6: invalid keys ---
+for bad in '' 'tskey-auth-QQzz' 'QQzz' 'tskey-client-' 'tskey-client-QQzz?baseURL=x' 'tskey-client-QQzz\sx' 'tskey-client-QQzz\tx' \
+	'tskey-client-QQzz\nx' '\stskey-client-QQzz' 'tskey-client-QQzz\n' 'tskey-client-QQzz\r'; do
+	sec="TAILSCALE_CI_OAUTH_SECRET=$bad" ts_run FAKE_BWS_ESCAPES=1 -- bash -c 'echo ran'
+	[[ $code == 65 && $out == 'dilu-env: TAILSCALE_CI_OAUTH_SECRET is invalid' && ! -e $prefix.1.name ]]
+	ck $? "ts-AC6: key '$bad': exit 65 naming the key only, no daemon, no command"
+done
+
+# --- ts-AC7: join failures ---
+# joinfail NAME REASON DAEMONS [ENV...]: exit 69, that one line, no command, nothing left running.
+joinfail() {
+	local name=$1 reason=$2 daemons=$3 starts stops
+	shift 3
+	ts_run "$@" -- bash -c "$mark"
+	ts_count start
+	starts=$n
+	ts_count stop
+	stops=$n
+	ts_count cmd
+	[[ $code == 69 && $out == "dilu-env: tailnet join failed: $reason" && $starts == "$daemons" && $stops == "$daemons" && $n == 0 ]] && no_ts_proc
+	ck $? "ts-AC7: $name: exit 69, '$reason', $daemons daemon start(s) all stopped, command not run ($starts/$stops)"
+}
+joinfail 'daemon exits early' 'daemon did not start' 5 FAKE_TS_DAEMON_EXIT=always
+joinfail 'up exits 1' 'tailscale up exit 1' 1 FAKE_TS_UP_EXIT=1
+joinfail 'up exits 3' 'tailscale up exit 3' 1 FAKE_TS_UP_EXIT=3
+ts_count logout
+((n == 0 && ts_ok))
+ck $? "ts-AC7: no logout and no logout warning after a failed join"
+
+ts_run FAKE_TS_DAEMON_EXIT=1 -- bash -c 'echo ran'
+ts_count start
+[[ $code == 0 && $out == "$tsline"$'\n'ran ]] && ((n == 2))
+ck $? "ts-AC7: a daemon that exits once is retried on another port and the step joins"
+
+# --- ts-AC15: busy ports and two callers ---
+ts_ports() {
+	local -a f
+	ports=' ' nports=0 dup=0
+	while read -r -a f; do
+		[[ ${f[0]} == start ]] || continue
+		[[ $ports != *" ${f[5]} "* ]] || dup=1
+		ports+="${f[5]} "
+		nports=$((nports + 1))
+	done <"$prefix.events"
+}
+for busy in 1 4; do
+	ts_run FAKE_TS_BUSY=$busy -- bash -c 'echo "$ALL_PROXY"'
+	ts_ports
+	last=${ports% }
+	last=${last##* }
+	keys_ok=1
+	ts_calls up
+	for i in "${calls_of[@]}"; do
+		k=$(<"$prefix.$i.key")
+		[[ $k == "$TSKEY?ephemeral=true&preauthorized=true" ]] || keys_ok=0
+	done
+	[[ $code == 0 && $out == "$tsline"$'\n'"socks5://127.0.0.1:$last" ]] && ((nports == busy + 1 && !dup && keys_ok && ${#calls_of[@]} >= 1)) && no_ts_proc
+	ck $? "ts-AC15: $busy busy port(s): joins on a new port, every up attempt reads the whole key from its own pipe"
+done
+ts_run FAKE_TS_BUSY=always -- bash -c 'echo ran'
+ts_ports
+[[ $code == 69 && $out == 'dilu-env: tailnet join failed: daemon did not start' ]] && ((nports == 5 && !dup)) && no_ts_proc
+ck $? "ts-AC15: five busy ports, all different, then exit 69"
+
+if need "ts-AC15: two concurrent joins"; then
+	ts_bg -- bash -c ': >"$FAKE_TS_PREFIX.ready"; while [[ ! -e $FAKE_TS_PREFIX.go ]] && ((SECONDS < 30)); do read -r -t 0.1 <> <(:) || :; done'
+	a_ok=0
+	for ((i = 0; i < 100; i++)); do
+		[[ -e $prefix.ready ]] && { a_ok=1; break; }
+		nap 0.1
+	done
+	ts_field start 4; a_sock=$field
+	ts_field start 5; a_pid=$field
+	ts_field start 6; a_port=$field
+	run_env "${ts_env[@]}" -- bash -c 'echo second'
+	b_code=$code b_out=$out
+	ts_argv tailscaled 2
+	b_sock='' b_port=''
+	for a in "${av[@]}"; do
+		case $a in --socket=*) b_sock=${a#*=} ;; --socks5-server=*) b_port=${a##*:} ;; esac
+	done
+	ts_argv logout
+	b_logout=${av[*]}
+	ts_count logout; logouts=$n
+	a_alive=0
+	alive "$a_pid" && a_alive=1
+	[[ $a_ok == 1 && $b_code == 0 && $b_out == "$tsline"$'\n'second && $a_sock != "$b_sock" && $a_port != "$b_port" && $b_logout == *"$b_sock"* && $logouts == 1 && $a_alive == 1 ]]
+	out="$b_out logout=$b_logout" ck $? "ts-AC15: each has its own socket and port; one ending leaves the other joined"
+	: >"$prefix.go"
+	ts_reap 20
+	ts_count stop
+	[[ $code == 0 ]] && ((n == 2)) && no_ts_proc
+	ck $? "ts-AC15: the first then leaves too"
+fi
+
+# --- ts-AC8: the 60 second join limit, three cases at once ---
+if need "ts-AC8: join time limit"; then
+	declare -A ac8_pid=() ac8_pre=() ac8_code=() ac8_t=() ac8_t0=()
+	for c in hang nosock slow; do
+		case $c in
+		hang) knob=FAKE_TS_UP_HANG=1 ;;
+		nosock) knob=FAKE_TS_NOSOCKET=1 ;;
+		slow) knob=FAKE_TS_UP_DELAY=55 ;;
+		esac
+		ts_bg "$knob" -- bash -c "$mark"
+		ac8_pid[$c]=$ts_pid ac8_pre[$c]=$prefix
+		now_us
+		ac8_t0[$c]=$us
+	done
+	for ((i = 0; i < 850 && ${#ac8_code[@]} < 3; i++)); do
+		for c in hang nosock slow; do
+			[[ -z ${ac8_code[$c]-} ]] || continue
+			alive "${ac8_pid[$c]}" && continue
+			wait "${ac8_pid[$c]}" 2>/dev/null
+			ac8_code[$c]=$?
+			now_us
+			ac8_t[$c]=$(((us - ac8_t0[$c]) / 1000000))
+		done
+		nap 0.1
+	done
+	for c in hang nosock slow; do
+		[[ -n ${ac8_code[$c]-} ]] || kill -KILL -- "-${ac8_pid[$c]}" 2>/dev/null
+		prefix=${ac8_pre[$c]} code=${ac8_code[$c]-timeout}
+		out=$(<"$prefix.out")
+		t=${ac8_t[$c]-99}
+		ts_count cmd
+		if [[ $c == slow ]]; then
+			[[ $code == 0 && $out == "$tsline" ]] && ((n == 1 && t >= 54))
+			ck $? "ts-AC8: a join that takes 55 s succeeds (${t}s)"
+		else
+			[[ $code == 69 && $out == 'dilu-env: tailnet join failed: timeout' ]] && ((n == 0 && t >= 59 && t <= 75))
+			ck $? "ts-AC8: $c: stopped at 60 s with exit 69, command not run (${t}s)"
+		fi
+	done
+	no_ts_proc
+	ck $? "ts-AC8: no daemon or up process is left"
+fi
+
+# --- ts-AC10: signals ---
+declare -A signum=([INT]=2 [TERM]=15 [HUP]=1)
+for sig in INT TERM HUP; do
+	for target in pid group; do
+		for when in join command; do
+			name="ts-AC10: SIG$sig to the $target during the $when"
+			need "$name" || continue
+			if [[ $when == join ]]; then
+				ts_bg FAKE_TS_UP_HANG=1 -- bash -c "$stay"
+				ts_wait up 10
+			else
+				ts_bg -- bash -c "$stay"
+				ts_wait cmd 10
+			fi
+			reached=$?
+			if [[ $target == pid ]]; then kill "-$sig" "$ts_pid"; else kill "-$sig" -- "-$ts_pid"; fi
+			ts_reap 20
+			cmd_gone=1
+			if ts_field cmd 5; then alive "$field" && { cmd_gone=0; kill -KILL "$field"; }; fi
+			ts_count stop; stops=$n
+			ts_count logout; logouts=$n
+			ts_count cmd
+			want=$((128 + signum[$sig]))
+			ok=0
+			if ! { [[ $reached == 0 && $code == "$want" && $took -le 15000 && $cmd_gone == 1 && $stops == 1 ]] && no_ts_proc; }; then ok=1; fi
+			if [[ $when == command ]]; then ((logouts == 1)) || ok=1; else ((n == 0)) || ok=1; fi
+			ck $ok "$name: exit $want within 15 s, command ended, daemon stopped (${took}ms stops=$stops logouts=$logouts)"
+		done
+	done
+done
+
+for case_ in 'trap "" INT TERM HUP|ignores the signal' 'trap "exit 0" TERM|traps it and exits 0'; do
+	name="ts-AC10: a command that ${case_#*|}"
+	need "$name" || continue
+	ts_bg -- bash -c "${case_%|*}; $stay"
+	ts_wait cmd 10
+	kill -TERM "$ts_pid"
+	ts_reap 20
+	cmd_gone=1
+	if ts_field cmd 5; then alive "$field" && { cmd_gone=0; kill -KILL "$field"; }; fi
+	ts_count logout
+	[[ $code == 143 && $took -le 15000 && $cmd_gone == 1 ]] && ((n == 1)) && no_ts_proc
+	ck $? "$name: ended within 15 s, logout, exit 143 (${took}ms)"
+done
+
+# --- ts-AC11: logout and daemon trouble ---
+if need "ts-AC11: logout hangs"; then
+	now_us; t0=$us
+	ts_run FAKE_TS_LOGOUT=hang -- bash -c 'exit 5'
+	now_us
+	lines_with 'dilu-env: warning: tailnet logout failed'
+	[[ $code == 5 ]] && ((n == 1 && (us - t0) / 1000000 <= 17)) && no_ts_proc
+	ck $? "ts-AC11: a hanging logout is cut off, the daemon stopped, the code kept"
+fi
+ts_run FAKE_TS_IGNORE_TERM=1 -- bash -c 'exit 5'
+[[ $code == 5 ]] && ((ts_ok)) && no_ts_proc
+ck $? "ts-AC11: a daemon that ignores TERM is killed"
+ts_run FAKE_TS_DIE_AFTER_UP=1 -- bash -c 'while ((SECONDS < 10)) && ! [[ -e $FAKE_TS_PREFIX.die ]]; do read -r -t 0.1 <> <(:) || :; done; read -r -t 1 <> <(:) || :; exit 3'
+lines_with 'dilu-env: warning: tailnet logout failed'
+[[ $code == 3 ]] && ((n == 1)) && no_ts_proc
+ck $? "ts-AC11: the daemon dying mid-command gives one warning and keeps the code"
+
+# --- ts-AC23: SIGKILL of dilu-env ---
+# gone SECS: the daemon stops and no Tailscale process is left within SECS.
+gone() {
+	local i
+	for ((i = 0; i < $1 * 10; i++)); do
+		ts_count stop
+		((n)) && no_ts_proc && return 0
+		nap 0.1
+	done
+	return 1
+}
+if need "ts-AC23: kill -9 from outside during the command"; then
+	ts_bg -- bash -c "$stay"
+	ts_wait cmd 10
+	kill -KILL "$ts_pid"
+	gone 15
+	rc=$?
+	ts_count logout
+	((rc == 0 && n == 1))
+	out=$(<"$prefix.out") ck $? "ts-AC23: kill -9 during the command: logout and stop within 15 s"
+	ts_field cmd 5 && kill -KILL "$field" 2>/dev/null
+	wait "$ts_pid" 2>/dev/null
+fi
+if need "ts-AC23: kill -9 during the join"; then
+	ts_bg FAKE_TS_UP_HANG=1 -- bash -c "$stay"
+	ts_wait up 10
+	kill -KILL "$ts_pid"
+	gone 15
+	rc=$?
+	ts_count cmd
+	((rc == 0 && n == 0))
+	out=$(<"$prefix.out") ck $? "ts-AC23: kill -9 during the join: daemon stopped within 15 s, command never runs"
+	wait "$ts_pid" 2>/dev/null
+fi
+if need "ts-AC23: kill -9 \$PPID from the command"; then
+	ts_bg -- bash -c 'kill -9 $PPID'
+	gone 15
+	rc=$?
+	ts_count logout
+	((rc == 0 && n == 1))
+	out=$(<"$prefix.out") ck $? "ts-AC23: kill -9 \$PPID from the command: logout and stop within 15 s"
+	wait "$ts_pid" 2>/dev/null
+fi
+
+# The consumer's cleanup step, as the spec has it, run from a script file as the runner does.
+IFS= read -r -d '' cleanup <<'EOF'
+n=0
+for f in /proc/[0-9]*/cmdline; do
+  mapfile -d '' a 2>/dev/null <"$f" || continue
+  if [[ " ${a[*]} " == *"/dilu-env --dilu-run "* ]]; then p=${f%/cmdline}; kill -TERM "${p#/proc/}" && n=1; fi
+done
+if ((n)); then read -r -t 15 <> <(:) || true; fi
+EOF
+if need "ts-AC10: the cleanup step ends a still-joined step"; then
+	ts_bg -- bash -c "$stay"
+	ts_wait cmd 10
+	printf '%s' "$cleanup" >"$prefix.cleanup.sh"
+	bash --noprofile --norc "$prefix.cleanup.sh"
+	clean_rc=$?
+	ts_reap 3
+	ts_count logout
+	[[ $clean_rc == 0 && $code == 143 ]] && ((n == 1)) && no_ts_proc
+	ck $? "ts-AC10: the spec's cleanup step leaves no joined step behind"
+	now_us; t0=$us
+	bash --noprofile --norc "$prefix.cleanup.sh"
+	rc=$?
+	now_us
+	((rc == 0 && (us - t0) / 1000000 < 5))
+	ck $? "ts-AC10: after a normal exit the cleanup step matches nothing and returns at once"
+fi
+
+# --- ts-AC12: nothing the Tailscale binaries print is shown ---
+marker='zzMARKERzz laptop.example-tail.ts.net'
+for mode in plain ship; do
+	s="TAILSCALE_CI_OAUTH_SECRET=$TSKEY"
+	[[ $mode == plain ]] || s+=" $loki_keys"
+	for path in ':' 'FAKE_TS_UP_EXIT=1' 'FAKE_TS_DAEMON_EXIT=always' 'FAKE_TS_LOGOUT=fail'; do
+		extra=()
+		[[ $path == : ]] || extra=("$path")
+		sec=$s ts_run "FAKE_TS_MARKER=$marker" "${extra[@]}" -- bash -c ':'
+		con=$out p=$prefix
+		prefix=$p.curl
+		gather
+		prefix=$p
+		[[ $con != *MARKER* && $con != *example-tail* && $allb != *MARKER* && $allb != *example-tail* && -e $p.1.name && $con$allb == *'tailnet join'* ]]
+		ck $? "ts-AC12: shipping $mode, $path: no output of tailscale or tailscaled on the console or in Loki"
+	done
+done
+
+# --- ts-AC13 and AC25: names and addresses in command output ---
+# masked_case AC INPUT EXPECTED, collected and then printed by one joined command.
+m_ac=() m_in=() m_want=()
+m() { m_ac+=("$1") m_in+=("$2") m_want+=("$3"); }
+h=host.example-tail.ts.net
+m 13 "$h" '***'
+m 13 "$h mid $h" '*** mid ***'
+m 13 "start $h" 'start ***'
+m 13 "$h end" '*** end'
+m 13 'Host.Example-Tail.TS.Net' '***'
+m 13 "$h." '***.'
+m 13 'example-tail.ts.net' '***'
+m 13 "https://$h:8080/p" 'https://***:8080/p'
+m 13 "($h),\"$h\"" '(***),"***"'
+m 13 'example.ts.network' 'example.ts.network'
+m 13 'ts.net' 'ts.net'
+m 13 'host.ts.net-x host.ts.net_x' 'host.ts.net-x host.ts.net_x'
+m 25 100.64.0.0 '***'
+m 25 100.127.255.255 '***'
+m 25 100.63.255.255 100.63.255.255
+m 25 100.128.0.0 100.128.0.0
+m 25 127.0.0.1 127.0.0.1
+m 25 'at 100.64.0.1.' 'at ***.'
+m 25 '100.64.0.1:5432' '***:5432'
+m 25 '100.64.0.0/10' '***/10'
+m 25 'ip=100.64.0.1, 100.127.0.2' 'ip=***, ***'
+m 25 '100.64.0.1-100.127.0.2' '***-***'
+m 25 1100.64.0.1 1100.64.0.1
+m 25 100.64.0.1.5 100.64.0.1.5
+m 25 2.100.64.0.1 2.100.64.0.1
+m 25 fd7a:115c:a1e0::1 '***'
+m 25 FD7A:115C:A1E0::ABCD '***'
+m 25 fd7a:115c:a1e0:1:2:3:4:5 '***'
+m 25 '[fd7a:115c:a1e0::1]:443' '[***]:443'
+m 25 fd7a:115c:a1e0::/48 '***/48'
+m 25 'to fd7a:115c:a1e0::2.' 'to ***.'
+m 25 fd7a:115c:a1e1::1 fd7a:115c:a1e1::1
+print_args='printf "%s\n" "$@"'
+for stream in stdout stderr; do
+	redir=
+	[[ $stream == stdout ]] || redir=' >&2'
+	ts_run -- bash -c "$print_args$redir" _ "${m_in[@]}"
+	got=()
+	mapfile -t got <<<"$out"
+	for ((i = 0; i < ${#m_in[@]}; i++)); do
+		[[ ${got[0]-} == "$tsline" && ${got[i + 1]-} == "${m_want[i]}" ]]
+		out="got '${got[i + 1]-}'" ck $? "ts-AC${m_ac[i]}: $stream '${m_in[i]}' prints as '${m_want[i]}'"
+	done
+done
+all_in=$(printf '%s\n' "${m_in[@]}")
+for list in DB_PASS ''; do
+	s="DB_PASS=$SECRET1"
+	[[ -n $list ]] && s+=" TAILSCALE_CI_OAUTH_SECRET=$TSKEY"
+	sec=$s ts_run "DILU_KEYS=$list" -- bash -c "$print_args" _ "${m_in[@]}"
+	[[ $code == 0 && $out == "$all_in" ]] && ((ts_ok))
+	ck $? "ts-AC13: a step that does not join prints names and addresses unchanged (DILU_KEYS='$list')"
+done
+sec="TAILSCALE_CI_OAUTH_SECRET=$TSKEY $loki_keys" ts_run -- bash -c "$print_args" _ "${m_in[@]}"
+con=$out p=$prefix
+prefix=$p.curl
+shipped stdout
+prefix=$p
+want=$(printf '%s\n' "${m_want[@]}")
+want=${want//\"/\\\"}
+[[ $so == "$want" && $con != *"$h"* ]]
+out="${so:0:300}" ck $? "ts-AC25: the Loki stdout stream carries the same masked lines"
+
+# A 131065 byte line of matches must be masked within 5 seconds.
+for unit in '100.64.0.1 ' 'fd7a:115c:a1e0::1 ' 'h.example-tail.ts.net '; do
+	for mode in plain ship; do
+		name="ts-AC25: a 128 KiB line of '$unit' ($mode)"
+		need "$name" || continue
+		s="TAILSCALE_CI_OAUTH_SECRET=$TSKEY"
+		[[ $mode == plain ]] || s+=" $loki_keys"
+		sec=$s ts_run -- bash -c 's=$1; while ((${#s} < 131000)); do s+=$s; done; s=${s:0:131000}; printf "t0 - %s - - -\n" "${EPOCHREALTIME/,/.}" >>"$FAKE_TS_PREFIX.events"; printf "%s\n" "$s"' _ "$unit"
+		now_us
+		ts_field t0 3
+		t0=${field/./}
+		ms=$(((us - t0) / 1000))
+		text=$out
+		if [[ $mode == ship ]]; then
+			p=$prefix
+			prefix=$p.curl
+			shipped stdout
+			prefix=$p
+			text=$so
+		fi
+		[[ $code == 0 && $text == *'***'* && $text != *100.64* && $text != *fd7a:* && $text != *.ts.net* && $out != *100.64* && $out != *fd7a:* && $out != *.ts.net* ]] && ((ms <= 5000))
+		out="${text:0:200}" ck $? "$name: masked, nothing left, ${ms}ms"
+	done
+done
+
+# --- ts-AC14: proxy variables, for the command only ---
+show='for v in ALL_PROXY all_proxy HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy; do echo "$v=${!v-unset}"; done'
+warn="dilu-env: warning: the job's proxy variables are replaced for this command"
+ts_run -- bash -c "$show"
+ts_field start 6
+port=$field
+s5=socks5://127.0.0.1:$port hp=http://127.0.0.1:$port local_=localhost,127.0.0.1,::1
+[[ $code == 0 && $out == "$tsline"$'\n'"ALL_PROXY=$s5"$'\n'"all_proxy=$s5"$'\n'"HTTP_PROXY=$hp"$'\n'"http_proxy=$hp"$'\n'"HTTPS_PROXY=$hp"$'\n'"https_proxy=$hp"$'\n'"NO_PROXY=$local_"$'\n'"no_proxy=$local_" ]]
+ck $? "ts-AC14: the eight proxy variables, all on the daemon's port, no warning"
+
+for v in NO_PROXY no_proxy; do
+	ts_run "$v=a.example,b.example" -- bash -c 'echo "$NO_PROXY|$no_proxy"'
+	[[ $code == 0 && $out == "$tsline"$'\n''a.example,b.example,localhost,127.0.0.1,::1|a.example,b.example,localhost,127.0.0.1,::1' ]]
+	ck $? "ts-AC14: the job's $v is kept in both spellings, no warning"
+done
+ts_run NO_PROXY=a.example no_proxy=b.example -- bash -c 'echo "$NO_PROXY|$no_proxy"'
+[[ $out == *a.example*b.example*localhost*'|'*a.example*b.example*localhost* ]]
+ck $? "ts-AC14: differing NO_PROXY and no_proxy are both kept"
+
+for v in ALL_PROXY all_proxy HTTP_PROXY http_proxy HTTPS_PROXY https_proxy; do
+	ts_run "$v=http://proxy.invalid:3128" -- bash -c 'echo "${!1}"' _ "$v"
+	lines_with "$warn"
+	[[ $code == 0 && $out != *proxy.invalid* && $out == *127.0.0.1:* ]] && ((n == 1))
+	ck $? "ts-AC14: a job's $v is replaced, one warning"
+done
+ts_run HTTP_PROXY=http://proxy.invalid:1 HTTPS_PROXY=http://proxy.invalid:1 -- bash -c ':'
+lines_with "$warn"
+((n == 1)) && ts_env_clean
+ck $? "ts-AC14: two job proxy variables still give one warning, and tailscale sees neither"
+
+sec="TAILSCALE_CI_OAUTH_SECRET=$TSKEY $loki_keys" ts_run -- bash -c 'echo ran'
+problems=''
+for f in "$prefix".curl.*.sel; do
+	rd t "$f"
+	[[ $t == *'ALL_PROXY unset'* && $t == *'HTTP_PROXY unset'* && $t == *'https_proxy unset'* && $t == *'NO_PROXY unset'* ]] || problems+=" ${f##*/}"
+done
+[[ -z $problems && -e $prefix.curl.1.sel && $out == *"$tsline"* ]]
+out="$problems $out" ck $? "ts-AC14: the Loki curl gets no proxy variable"
+
+# --- ts-AC16: no job variable or secret moves the daemon, socket, port or mode ---
+planted=(ts_key="tskey-""client-planted" ts_port=1234 port=1234 ts_sock=/tmp/evil.sock sock=/tmp/evil.sock ts_mode=tun mode=tun
+	ts_tun=1 tun=1 tsd=/tmp/evil ts=/tmp/evil TS_SOCKET=/tmp/evil.sock TS_AUTHKEY=planted TAILSCALE_SOCKET=/tmp/evil.sock)
+for src in job secrets; do
+	if [[ $src == job ]]; then
+		ts_run "${planted[@]}" -- bash -c ':'
+	else
+		sec="TAILSCALE_CI_OAUTH_SECRET=$TSKEY ${planted[*]}" ts_run -- bash -c ':'
+	fi
+	ts_field start 4; sock=$field
+	ts_field start 6; port=$field
+	ts_argv tailscaled
+	k=
+	ts_calls up
+	[[ -z ${calls_of[0]-} ]] || k=$(<"$prefix.${calls_of[0]}.key")
+	[[ $code == 0 && $sock == /tmp/dilu-ts-* && ${av[*]} == *--tun=userspace-networking* && ${av[*]} != *evil* && $k == "$TSKEY?"* ]] && ((port >= 10000 && port < 30000)) && ts_env_clean
+	ck $? "ts-AC16: lower-case internals and TS_* from the $src are ignored"
+done
+
+# --- ts-AC24: the join lines reach the dilu stream ---
+# shipped_line TEXT [ENV...]
+shipped_line() {
+	local text=$1 p con
+	shift
+	sec="TAILSCALE_CI_OAUTH_SECRET=$TSKEY $loki_keys" ts_run "$@" -- bash -c ':'
+	con=$out p=$prefix
+	prefix=$p.curl
+	shipped dilu
+	prefix=$p
+	[[ $so == *"$text"* && $con == *"$text"* && $so != *MARKER* ]]
+	out="$con // $so" ck $? "ts-AC24: '$text' is on the console and in the dilu stream"
+}
+shipped_line "$tsline"
+shipped_line 'dilu-env: tailnet join failed: tailscale up exit 1' FAKE_TS_UP_EXIT=1
+shipped_line 'dilu-env: tailnet join failed: daemon did not start' FAKE_TS_DAEMON_EXIT=always
+shipped_line 'dilu-env: warning: tailnet logout failed' FAKE_TS_LOGOUT=fail
+shipped_line "$warn" HTTP_PROXY=http://proxy.invalid:1
+
+# --- Every run above: no leftover daemon, no key in any argv or environment ---
+no_ts_proc && ((ts_ok))
+out='' ck $? "ts-AC9: no tailscale or tailscaled process is left after the tests"
+leak='' seen=0
+for f in "$ts_root/dilu-ts$$-"*.argv "$ts_root/dilu-ts$$-"*.env; do
+	[[ -e $f && $f != *.curl.* ]] || continue
+	seen=$((seen + 1))
+	rd t "$f"
+	[[ $t != *"$TSKEY"* ]] || leak+=" ${f##*/}"
+done
+[[ -z $leak ]] && ((seen > 0 && ts_ok))
+out="$seen files: $leak" ck $? "ts-AC5: no recorded argv or environment in any run holds the key"
+
+# --- ts-AC21, AC27, AC28: the release workflow ---
+# The Makefile mounts .github/workflows at /.github/workflows for this.
+wf=$here/../.github/workflows/release.yml
+# job NAME: sets $blk to that job's lines, comments dropped.
+job() {
+	local l on=0
+	blk=''
+	while IFS= read -r l; do
+		if [[ $l =~ ^\ \ [A-Za-z0-9_-]+:$ ]]; then
+			on=0
+			[[ $l != "  $1:" ]] || on=1
+			continue
+		fi
+		if ((on)) && [[ ! $l =~ ^\ *# ]]; then blk+=$l$'\n'; fi
+	done <"$wf"
+}
+# wants LABEL TEXT...: every TEXT is in $blk.
+wants() {
+	local label=$1 t missing=''
+	shift
+	for t in "$@"; do [[ $blk == *"$t"* ]] || missing+=" [$t]"; done
+	[[ -z $missing ]]
+	code=- out="missing:$missing" ck $? "$label"
+}
+if [[ -r $wf ]]; then
+	job tailnet-smoke
+	smoke=$blk
+	wants "ts-AC21: tailnet-smoke: main-only push, tailnet environment, one job per mode" \
+		'name: tailnet-smoke (${{ matrix.mode }})' 'needs: build' "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" \
+		'environment: tailnet' 'timeout-minutes: 10' 'fail-fast: false' 'mode: proxy' 'mode: tun' '--user 1001' \
+		'--user 0 --cap-add=NET_ADMIN --device=/dev/net/tun' '${{ needs.build.outputs.ref }}'
+	wants "ts-AC21: tailnet-smoke: dedicated token, only the Tailscale key, leaves and checks the output and memory" \
+		'BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}' $'DILU_KEYS: TAILSCALE_CI_OAUTH_SECRET\n' \
+		'shell: bash --noprofile --norc -euo pipefail {0}' 'dilu-env bash' 'tailnet joined' 'logout' 'VmHWM'
+	[[ $smoke =~ ts\\?\.net && $smoke == *100* ]]
+	code=- out='' ck $? "ts-AC21: tailnet-smoke looks for tailnet names and addresses in the output"
+	[[ -n $smoke && $smoke != *uses:* && $smoke != *secrets.BWS_ACCESS_TOKEN* ]]
+	code=- out='' ck $? "ts-AC21: tailnet-smoke runs no action and no other token"
+
+	all=''
+	while IFS= read -r l; do [[ $l =~ ^\ *# ]] || all+=$l$'\n'; done <"$wf"
+	problems=''
+	for t in TAILSCALE_CI_OAUTH_SECRET TAILNET_BWS_ACCESS_TOKEN 'environment: tailnet'; do
+		rest=${all//"$t"/} in_job=${smoke//"$t"/}
+		((${#all} - ${#rest} == ${#smoke} - ${#in_job} && ${#all} > ${#rest})) || problems+=" [$t]"
+	done
+	[[ $all != *pull_request_target* ]] || problems+=' pull_request_target'
+	[[ -z $problems ]]
+	code=- out="outside tailnet-smoke or missing:$problems" ck $? "ts-AC21: key, token and environment appear only in tailnet-smoke"
+
+	job tag
+	wants "ts-AC28: tag may read Actions runs and runs the main-run check before it tags" \
+		'contents: read' 'actions: read' 'needs: [build, smoke]' 'GH_TOKEN: ${{ github.token }}' \
+		'.github/check-main-run.sh "$GITHUB_SHA"'
+	[[ $blk == *'.github/check-main-run.sh'*'imagetools create'* ]]
+	code=- out='' ck $? "ts-AC28: the check comes before the version tag is created"
+
+	job build
+	wants "ts-AC27: build checks Trivy's package list for tailscale.com" 'list-all-pkgs: true' 'tailscale.com' 'image/tailscale/go.mod' 'jq'
+	[[ $blk =~ make\ check-tailscale[[:space:]] ]]
+	code=- out='' ck $? "ts-AC18: build runs make check-tailscale"
+	wants "ts-AC19, AC20, AC28: build runs the host checks" 'make check-tailscale-sum' \
+		'tests/check-size.sh' 'tests/check-tun.sh' 'tests/check-main-run.sh'
+else
+	fail "ts-AC21: $wf is not mounted in the test container"
+fi
 
 if ((failures)); then
 	printf '%d test(s) failed\n' "$failures"

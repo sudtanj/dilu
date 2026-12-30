@@ -204,8 +204,13 @@ func TestDockerfileHasNoBuildTags(t *testing.T) {
 	}
 	// A RUN may span lines with a trailing backslash; join them first.
 	joined := strings.ReplaceAll(text, "\\\n", " ")
+	// Only dilu-gcp-ssh's stages: the Tailscale stage has to select its features with build tags.
+	ours := false
 	for _, line := range strings.Split(joined, "\n") {
-		if (strings.Contains(line, "go build") || strings.Contains(line, "go test")) && strings.Contains(line, "-tags") {
+		if strings.HasPrefix(line, "FROM ") {
+			ours = strings.HasSuffix(line, " AS gotest") || strings.HasSuffix(line, " AS gobuild")
+		}
+		if ours && (strings.Contains(line, "go build") || strings.Contains(line, "go test")) && strings.Contains(line, "-tags") {
 			t.Errorf("Dockerfile passes -tags: %s", strings.TrimSpace(line))
 		}
 	}
