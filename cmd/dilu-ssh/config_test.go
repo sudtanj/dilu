@@ -302,6 +302,10 @@ func TestConfigProxy(t *testing.T) {
 		"socks5://proxy-user:proxy-pass@127.0.0.1:1055",
 		"socks5://127.0.0.1:1055/proxy-path",
 		"socks5://127.0.0.1:port-marker",
+		"socks5://127.0.0.1:0",
+		"socks5://127.0.0.1:1055?q",
+		"socks5://127.0.0.1:1055?q=1",
+		"socks5://127.0.0.1:1055#f",
 		" ",
 	}
 	for _, v := range bad {
