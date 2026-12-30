@@ -443,7 +443,7 @@ you get exit 202 until you store the new line.
 |---|---|
 | 0 to 199 | the remote status, unchanged; a remote command killed by signal N exits `128+N` and prints `dilu-ssh: remote exit 128+N` |
 | 200 | usage: bad flag, or a missing or malformed variable |
-| 201 | auth: password refused, or the server offers no password authentication |
+| 201 | auth: password refused, or the server offers no password authentication, or it wants a further step after the password |
 | 202 | hostkey: the server key does not match the pin |
 | 203 | tunnel: could not connect (10 s per attempt, 2 s apart, 30 s in total) |
 | 204 | ssh: handshake (15 s limit), session or exec failed before the command ran |
