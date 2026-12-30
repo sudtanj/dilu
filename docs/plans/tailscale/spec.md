@@ -14,7 +14,7 @@ The owner asked for this on 2026-12-30: "just connect to my tailnet and let the 
 
 ## Announcement
 
-A dilu-runner step that loads `TAILSCALE_CI_OAUTH_SECRET` from Bitwarden is on your tailnet while its command runs. `dilu-env` joins as a throwaway `tag:ci` device, runs your command, and logs out when the command ends or fails. A cancelled GitHub job needs the cleanup step under Leave. To reach tailnet IPs, enable TUN on the job container: then any tool can open 100.x addresses. Without TUN the step falls back to a proxy that only tools honoring proxy variables use. If the join fails, your command does not run.
+A dilu-runner step that loads `TAILSCALE_OAUTH_CLIENT_SECRET` from Bitwarden is on your tailnet while its command runs. `dilu-env` joins as a throwaway `tag:ci` device, runs your command, and logs out when the command ends or fails. A cancelled GitHub job needs the cleanup step under Leave. To reach tailnet IPs, enable TUN on the job container: then any tool can open 100.x addresses. Without TUN the step falls back to a proxy that only tools honoring proxy variables use. If the join fails, your command does not run.
 
 ```yaml
 environment: tailnet   # job level; holds the dedicated machine-account token
@@ -22,7 +22,7 @@ steps:
   - shell: dilu-env bash --noprofile --norc -euo pipefail {0}
     env:
       BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}
-      DILU_KEYS: "TAILSCALE_CI_OAUTH_SECRET DB_HOST DB_PASSWORD"
+      DILU_KEYS: "TAILSCALE_OAUTH_CLIENT_SECRET DB_HOST DB_PASSWORD"
     run: ./migrate.sh   # DB_HOST holds a 100.x address
 ```
 
@@ -40,7 +40,7 @@ steps:
 
 ### Trigger
 
-`dilu-env` joins when `TAILSCALE_CI_OAUTH_SECRET` is among the secrets it loaded from Bitwarden for this step:
+`dilu-env` joins when `TAILSCALE_OAUTH_CLIENT_SECRET` is among the secrets it loaded from Bitwarden for this step:
 
 | `DILU_KEYS` | Secret readable by the machine account | Result |
 |---|---|---|
@@ -140,10 +140,10 @@ The image gets one combined `tailscale`/`tailscaled` binary built in a golang st
 
 Criteria 1 to 17 and 23 to 26 are checks in `tests/run.sh`, run by `make test` with fake `tailscale` and `tailscaled` mounted over the real paths, as the fake `bws` and `curl` are. The fakes record argv, environment, the auth key read from the pipe, and start and stop events, and take failure and hang switches.
 
-1. WHEN a step's loaded secrets include `TAILSCALE_CI_OAUTH_SECRET` THE SYSTEM SHALL start `tailscaled`, join with the flags under Join, run the command after the join succeeded, and exit with the command's code.
+1. WHEN a step's loaded secrets include `TAILSCALE_OAUTH_CLIENT_SECRET` THE SYSTEM SHALL start `tailscaled`, join with the flags under Join, run the command after the join succeeded, and exit with the command's code.
 2. WHEN `DILU_KEYS` is set and does not list the key, or the machine account cannot read it and it is absent or optional, THE SYSTEM SHALL start no Tailscale process, set no proxy variable and print no Tailscale line.
 3. WHEN `DILU_KEYS` lists the key without `?` and no secret has it THE SYSTEM SHALL exit 65 without starting `tailscaled` or the command.
-4. WHEN the job sets `TAILSCALE_CI_OAUTH_SECRET` itself and Bitwarden does not supply it THE SYSTEM SHALL not join and SHALL hide that variable from the command.
+4. WHEN the job sets `TAILSCALE_OAUTH_CLIENT_SECRET` itself and Bitwarden does not supply it THE SYSTEM SHALL not join and SHALL hide that variable from the command.
 5. WHEN a step joins THE SYSTEM SHALL keep the secret out of the command's environment and out of every argv and environment of `tailscale` and `tailscaled`, deliver it through the pipe with the two query parameters, and mask it in command output.
 6. WHEN the secret is empty, does not start with `tskey-client-`, or contains `?`, whitespace or a newline, THE SYSTEM SHALL exit 65 before starting `tailscaled`, printing the key name and no part of the value.
 7. WHEN `tailscaled` exits early or `tailscale up` returns non-zero THE SYSTEM SHALL exit 69 without running the command, print one `tailnet join failed` line, and leave no daemon process.
@@ -163,7 +163,7 @@ Image and live checks:
 18. WHEN CI runs a new `make check-tailscale` on the built image THE SYSTEM SHALL show that the real binary starts in userspace mode without credentials, accepts every `tailscaled` and `tailscale up` flag named here, listens on the proxy port, and serves a proxied request to a public HTTPS site.
 19. WHEN the image is 100,663,296 bytes or smaller THE SYSTEM SHALL pass `make check-size`, and WHEN it is one byte larger it SHALL fail. `check-size` SHALL print the Docker storage driver.
 20. WHEN the Tailscale module does not match `go.sum` THE SYSTEM SHALL fail the image build.
-21. WHEN the release workflow runs on a push to `main` THE SYSTEM SHALL, in a `tailnet-smoke` job bound to the `tailnet` environment with a two-entry matrix (proxy, tun), load only `TAILSCALE_CI_OAUTH_SECRET`, join the real tailnet in that mode, leave without a warning, print no `.ts.net` name or tailnet address, and fail if the daemon's peak memory exceeds the ceiling. The ceiling is provisionally 80 MiB and is then set to twice the first live peak. Pull request and tag runs SHALL not join. A test in `tests/` checks this workflow text.
+21. WHEN the release workflow runs on a push to `main` THE SYSTEM SHALL, in a `tailnet-smoke` job bound to the `tailnet` environment with a two-entry matrix (proxy, tun), load only `TAILSCALE_OAUTH_CLIENT_SECRET`, join the real tailnet in that mode, leave without a warning, print no `.ts.net` name or tailnet address, and fail if the daemon's peak memory exceeds the ceiling. The ceiling is provisionally 80 MiB and is then set to twice the first live peak. Pull request and tag runs SHALL not join. A test in `tests/` checks this workflow text.
 22. WHEN the owner runs the first consumer job from `main` once in each mode THE SYSTEM SHALL connect to the granted host:port and be refused on a port that is not granted; and WHEN the owner cancels one run by hand, and lets another hit its step `timeout-minutes`, THE SYSTEM SHALL leave no command running and no `tag:ci` device in the admin console. This is the one manual release check. The plan records pass or fail only, with no host, address or port.
 23. WHEN `dilu-env` is killed with `SIGKILL` after `tailscaled` started THE SYSTEM SHALL run logout and stop `tailscaled` within 15 seconds.
 24. WHEN Loki shipping is on THE SYSTEM SHALL send the join lines, including a join failure, to the `job="dilu"` stream.
@@ -210,15 +210,15 @@ Add these as a constitution rule in the infrastructure repo, with `tests/repo.sh
    ```
 
 3. Remove or narrow every rule whose source is `*`, including the default allow-all. Grants add up, so one such rule gives `tag:ci` everything it covers. Grant `tag:ci` no `autogroup:internet`, and let nothing connect to it. Add policy `tests` that deny `tag:ci` ports 22 and 6768 on the VM.
-4. Create an OAuth client with only the `auth_keys` write scope and the tag `tag:ci`. Copy the secret; it starts with `tskey-client-`. Do not reuse the VM's `TAILSCALE_OAUTH_CLIENT_SECRET`.
-5. In Bitwarden Secrets Manager, create a new project and a new machine account for it. Add the secret there as `TAILSCALE_CI_OAUTH_SECRET`. No existing machine account may read that project. Never add the key to the project that holds `DOCKERHUB_TOKEN`. Give the new account read access to the other projects a joined job needs, including the Loki keys.
+4. Reuse the existing OAuth client whose secret is in Bitwarden as `TAILSCALE_OAUTH_CLIENT_SECRET`. Add `tag:ci` to its tags; it needs the `auth_keys` write scope. dilu-env always asks for `tag:ci`, never the VM's tags.
+5. Give a machine account read access to the Bitwarden project that holds `TAILSCALE_OAUTH_CLIENT_SECRET`, plus the projects a joined job needs, including the Loki keys. Never add the key to the project that holds `DOCKERHUB_TOKEN`. The account can read every secret in those projects, and the OAuth secret can mint keys for every tag the client holds, including the VM's. A leak from CI therefore reaches as far as the VM's credentials do.
 6. In GitHub, create the environment `tailnet` and store the new account's token there as `TAILNET_BWS_ACCESS_TOKEN`, never as a repository secret. In dilu and in every consumer repo the deployment policy allows branch `main` only. Create the environment before the merge: GitHub creates a referenced but missing environment with no protection. Before a consumer repository gets a token, check that its GitHub plan enforces environment branch policies.
 7. Protect dilu `main`. Then list the policy and check that `main` is its only entry: `gh api repos/sudtanj/dilu/environments/tailnet/deployment-branch-policies`.
 8. If Tailnet Lock is on, new CI devices are not signed and the join will fail. This spec does not handle it.
 
 ### Revoking access
 
-A holder of the secret can mint reusable, non-ephemeral `tag:ci` keys that may outlive the client. So: delete the OAuth client, revoke every auth key it created, remove all `tag:ci` devices, rotate the dedicated machine account's token and delete the Bitwarden secret. The client does not expire by itself.
+A holder of the secret can mint reusable, non-ephemeral keys for every tag the client holds, and those keys can outlive the secret. To cut CI off: remove `tag:ci` from the OAuth client, revoke every auth key it created for `tag:ci`, remove all `tag:ci` devices and rotate the CI machine account's token. If the secret leaked, also rotate the client secret and update `TAILSCALE_OAUTH_CLIENT_SECRET` in Bitwarden; the VM reads it only on its next fresh login.
 
 ### Rolling back to an older image
 

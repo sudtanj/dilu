@@ -199,7 +199,7 @@ Limits of `dilu-gcp-ssh`:
 
 ## Joining your tailnet
 
-A step that loads the secret `TAILSCALE_CI_OAUTH_SECRET` from Bitwarden is on your tailnet while its
+A step that loads the secret `TAILSCALE_OAUTH_CLIENT_SECRET` from Bitwarden is on your tailnet while its
 command runs. `dilu-env` joins as a throwaway `tag:ci` device, runs your command and logs out when
 the command ends or fails. If the join fails, your command does not run (exit 69). The command never
 receives the secret. Do the [owner setup](#owner-setup) first.
@@ -218,7 +218,7 @@ jobs:
       - shell: dilu-env bash --noprofile --norc -euo pipefail {0}
         env:
           BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}
-          DILU_KEYS: "TAILSCALE_CI_OAUTH_SECRET DB_HOST DB_PASSWORD"
+          DILU_KEYS: "TAILSCALE_OAUTH_CLIENT_SECRET DB_HOST DB_PASSWORD"
         run: ./migrate.sh # DB_HOST holds a 100.x address
       # The next step is for cancelled jobs, see below.
       - if: always()
@@ -234,7 +234,7 @@ jobs:
 
 `dilu-env` joins when `DILU_KEYS` lists the key, or when `DILU_KEYS` is empty and the machine
 account can read the key. In the second case every step that uses that account joins, so list your
-keys. A job variable named `TAILSCALE_CI_OAUTH_SECRET` is removed and never triggers a join. A value
+keys. A job variable named `TAILSCALE_OAUTH_CLIENT_SECRET` is removed and never triggers a join. A value
 that does not start with `tskey-client-`, or holds `?` or whitespace, exits 65.
 
 The image has no client such as `ssh`, `psql`, `nc` or `curl` on `PATH`, and bash has no `/dev/tcp`.
@@ -352,12 +352,8 @@ the device after it goes offline.
 3. Remove or narrow each rule whose source is `*`, including the default allow-all, because grants
    add up. Grant `tag:ci` no `autogroup:internet` and let nothing connect to it. Add policy `tests`
    that deny `tag:ci` the ports it must not reach, such as SSH.
-4. Create an OAuth client with only the `auth_keys` write scope and the tag `tag:ci`. Its secret
-   starts with `tskey-client-`. Do not reuse a client that another machine uses.
-5. In Bitwarden Secrets Manager, create a new project and a new machine account for it, and add the
-   secret there as `TAILSCALE_CI_OAUTH_SECRET`. No existing machine account may read that project.
-   Never put the key in the project that holds `DOCKERHUB_TOKEN`. Give the new account read access to
-   the other projects a joined job needs, including the Loki keys.
+4. Reuse the existing OAuth client whose secret is in Bitwarden as `TAILSCALE_OAUTH_CLIENT_SECRET`. Add `tag:ci` to its tags; it needs the `auth_keys` write scope. dilu-env always asks for `tag:ci`, never the VM's tags.
+5. Give a machine account read access to the Bitwarden project that holds `TAILSCALE_OAUTH_CLIENT_SECRET`, plus the projects a joined job needs, including the Loki keys. Never add the key to the project that holds `DOCKERHUB_TOKEN`. The account can read every secret in those projects, and the OAuth secret can mint keys for every tag the client holds, including the VM's. A leak from CI therefore reaches as far as the VM's credentials do.
 6. In GitHub, create the environment `tailnet` with a deployment policy that allows the branch `main`
    only, then store the new account's token in it as `TAILNET_BWS_ACCESS_TOKEN`, never as a repository
    secret. Do this in dilu and in each consumer repository, before any workflow names the
@@ -368,9 +364,7 @@ the device after it goes offline.
 
 ### Revoking access
 
-A holder of the secret can mint reusable `tag:ci` keys that outlive the client, and the client does
-not expire by itself. Delete the OAuth client, revoke each auth key it created, remove all `tag:ci`
-devices, rotate the dedicated machine account's token and delete the Bitwarden secret.
+A holder of the secret can mint reusable, non-ephemeral keys for every tag the client holds, and those keys can outlive the secret. To cut CI off: remove `tag:ci` from the OAuth client, revoke every auth key it created for `tag:ci`, remove all `tag:ci` devices and rotate the CI machine account's token. If the secret leaked, also rotate the client secret and update `TAILSCALE_OAUTH_CLIENT_SECRET` in Bitwarden; the VM reads it only on its next fresh login.
 
 ### Upgrades and rollback
 

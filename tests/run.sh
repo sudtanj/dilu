@@ -61,7 +61,7 @@ now_us() { us=${EPOCHREALTIME/[.,]/}; }
 ts_new() {
 	ts_n=$((ts_n + 1))
 	prefix=$ts_root/dilu-ts$$-$ts_n
-	printf '%s\n' "${sec-TAILSCALE_CI_OAUTH_SECRET=$TSKEY DB_PASS=$SECRET1}" >"$prefix.secrets"
+	printf '%s\n' "${sec-TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY DB_PASS=$SECRET1}" >"$prefix.secrets"
 	: >"$prefix.events"
 	ts_env=(BWS_ACCESS_TOKEN=tok "FAKE_BWS_SECRETS_FILE=$prefix.secrets" "FAKE_TS_PREFIX=$prefix" "FAKE_CURL_DIR_PREFIX=$prefix.curl")
 }
@@ -1766,26 +1766,26 @@ ts_run -- bash -c "$relay" _ "${hostile[@]}" <<<"$feed"
 ck $? "ts-AC1: arguments and stdin reach a joined command unchanged"
 
 # A consumer's step as the CI vendor starts it: a custom shell, its env block and a script file.
-sec="TAILSCALE_CI_OAUTH_SECRET=$TSKEY DB_HOST=placeholder-db-host DB_PASSWORD=$SECRET1" \
-	ts_run GITHUB_ACTIONS=true GITHUB_RUN_ID=987 "DILU_KEYS=TAILSCALE_CI_OAUTH_SECRET DB_HOST DB_PASSWORD" -- \
-	bash --noprofile --norc -euo pipefail <(printf '%s\n' 'echo "host=$DB_HOST key=${TAILSCALE_CI_OAUTH_SECRET-unset}"' 'false | true' 'echo not-reached')
+sec="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY DB_HOST=placeholder-db-host DB_PASSWORD=$SECRET1" \
+	ts_run GITHUB_ACTIONS=true GITHUB_RUN_ID=987 "DILU_KEYS=TAILSCALE_OAUTH_CLIENT_SECRET DB_HOST DB_PASSWORD" -- \
+	bash --noprofile --norc -euo pipefail <(printf '%s\n' 'echo "host=$DB_HOST key=${TAILSCALE_OAUTH_CLIENT_SECRET-unset}"' 'false | true' 'echo not-reached')
 ts_order
 [[ $code == 1 && $out == *"$tsline"$'\n''host=*** key=unset' && $out != *not-reached* && $out != *"::add-mask::$TSKEY"* && $order == 'start up joined logout stop' ]]
 ck $? "ts-AC1: simulated GitHub step joins, runs the script with its flags, leaves on failure ($order)"
 
 # --- ts-AC2, AC3, AC4: exactly when a step joins ---
-for case_ in '|yes|join' '|no|none' 'DB_PASS|yes|none' 'DB_PASS|no|none' 'TAILSCALE_CI_OAUTH_SECRET DB_PASS|yes|join' \
-	'TAILSCALE_CI_OAUTH_SECRET? DB_PASS|yes|join' 'TAILSCALE_CI_OAUTH_SECRET DB_PASS|no|65' 'TAILSCALE_CI_OAUTH_SECRET? DB_PASS|no|none'; do
+for case_ in '|yes|join' '|no|none' 'DB_PASS|yes|none' 'DB_PASS|no|none' 'TAILSCALE_OAUTH_CLIENT_SECRET DB_PASS|yes|join' \
+	'TAILSCALE_OAUTH_CLIENT_SECRET? DB_PASS|yes|join' 'TAILSCALE_OAUTH_CLIENT_SECRET DB_PASS|no|65' 'TAILSCALE_OAUTH_CLIENT_SECRET? DB_PASS|no|none'; do
 	IFS='|' read -r list has_key want <<<"$case_"
 	pairs="DB_PASS=$SECRET1"
-	[[ $has_key == no ]] || pairs+=" TAILSCALE_CI_OAUTH_SECRET=$TSKEY"
-	sec=$pairs ts_run "DILU_KEYS=$list" -- bash -c 'echo "key=${TAILSCALE_CI_OAUTH_SECRET-unset} proxy=${ALL_PROXY-unset}"'
+	[[ $has_key == no ]] || pairs+=" TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY"
+	sec=$pairs ts_run "DILU_KEYS=$list" -- bash -c 'echo "key=${TAILSCALE_OAUTH_CLIENT_SECRET-unset} proxy=${ALL_PROXY-unset}"'
 	ts_calls tailscaled
 	daemons=${#calls_of[@]}
 	case $want in
 	join) [[ $code == 0 && $daemons == 1 && $out == "$tsline"$'\n''key=unset proxy=socks5://127.0.0.1:'* ]] ;;
 	none) [[ $code == 0 && $daemons == 0 && $out == 'key=unset proxy=unset' ]] && ((ts_ok)) && [[ ! -e $prefix.1.name ]] ;;
-	65) [[ $code == 65 && $daemons == 0 && $out == 'dilu-env: secret TAILSCALE_CI_OAUTH_SECRET not found' ]] && ((ts_ok)) ;;
+	65) [[ $code == 65 && $daemons == 0 && $out == 'dilu-env: secret TAILSCALE_OAUTH_CLIENT_SECRET not found' ]] && ((ts_ok)) ;;
 	esac
 	case $want in join) ac=1 ;; none) ac=2 ;; 65) ac=3 ;; esac
 	ck $? "ts-AC$ac: DILU_KEYS='$list', secret readable: $has_key, result $want"
@@ -1795,13 +1795,13 @@ sec="DB_PASS=$SECRET1" ts_run HTTP_PROXY=http://proxy.invalid:1 NO_PROXY=a.examp
 [[ $code == 0 && $out == 'http://proxy.invalid:1 a.example unset' ]] && ((ts_ok))
 ck $? "ts-AC2: a step that does not join keeps the job's proxy variables and prints no line"
 
-for list in '' 'DB_PASS TAILSCALE_CI_OAUTH_SECRET?'; do
-	sec="DB_PASS=$SECRET1" ts_run "DILU_KEYS=$list" "TAILSCALE_CI_OAUTH_SECRET=$TSKEY" "ts_key=$TSKEY" -- \
-		bash -c 'echo "key=${TAILSCALE_CI_OAUTH_SECRET-unset}"'
+for list in '' 'DB_PASS TAILSCALE_OAUTH_CLIENT_SECRET?'; do
+	sec="DB_PASS=$SECRET1" ts_run "DILU_KEYS=$list" "TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY" "ts_key=$TSKEY" -- \
+		bash -c 'echo "key=${TAILSCALE_OAUTH_CLIENT_SECRET-unset}"'
 	[[ $code == 0 && $out == key=unset && ! -e $prefix.1.name ]] && ((ts_ok))
 	ck $? "ts-AC4: a job-planted key does not join and is hidden (DILU_KEYS='$list')"
 done
-ts_run "TAILSCALE_CI_OAUTH_SECRET=planted-value" -- bash -c ':'
+ts_run "TAILSCALE_OAUTH_CLIENT_SECRET=planted-value" -- bash -c ':'
 k=
 ts_calls up
 [[ -z ${calls_of[0]-} ]] || IFS= read -r -d '' k <"$prefix.${calls_of[0]}.key"
@@ -1820,7 +1820,7 @@ ts_run DILU_TS=1 -- --dilu-run bash -c 'echo ran' 9</dev/null
 ck $? "ts-AC4: DILU_TS=1 with an empty fd 9 exits 70 before the command"
 
 # --- ts-AC5 and AC26: where the key goes ---
-ts_run GITHUB_ACTIONS=true -- bash -c 'IFS= read -r l <"$FAKE_BWS_SECRETS_FILE"; l=${l#*=}; echo "seen:${l%% *}"; echo "env:${TAILSCALE_CI_OAUTH_SECRET-unset}"'
+ts_run GITHUB_ACTIONS=true -- bash -c 'IFS= read -r l <"$FAKE_BWS_SECRETS_FILE"; l=${l#*=}; echo "seen:${l%% *}"; echo "env:${TAILSCALE_OAUTH_CLIENT_SECRET-unset}"'
 keys_ok=1
 ts_calls up
 ((${#calls_of[@]} == 1)) || keys_ok=0
@@ -1844,7 +1844,7 @@ ck $? "ts-AC26: GitHub add-mask covers the other secrets and never the key"
 # strings so neither this text nor output masking can hide a copy.
 leakscan='declare -p | while IFS= read -r l; do if [[ $l == *"tskey-""client-"* ]]; then echo "LEAK ${l%%=*}"; fi; if [[ $l == *DB_PASS* ]]; then echo saw; fi; done; echo scanned'
 for mode in plain ship; do
-	s="TAILSCALE_CI_OAUTH_SECRET=$TSKEY DB_PASS=$SECRET1"
+	s="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY DB_PASS=$SECRET1"
 	[[ $mode == plain ]] || s+=" $loki_keys"
 	sec=$s ts_run -- eval "$leakscan"
 	if [[ $mode == ship ]]; then
@@ -1861,8 +1861,8 @@ done
 # --- ts-AC6: invalid keys ---
 for bad in '' 'tskey-auth-QQzz' 'QQzz' 'tskey-client-' 'tskey-client-QQzz?baseURL=x' 'tskey-client-QQzz\sx' 'tskey-client-QQzz\tx' \
 	'tskey-client-QQzz\nx' '\stskey-client-QQzz' 'tskey-client-QQzz\n' 'tskey-client-QQzz\r'; do
-	sec="TAILSCALE_CI_OAUTH_SECRET=$bad" ts_run FAKE_BWS_ESCAPES=1 -- bash -c 'echo ran'
-	[[ $code == 65 && $out == 'dilu-env: TAILSCALE_CI_OAUTH_SECRET is invalid' && ! -e $prefix.1.name ]]
+	sec="TAILSCALE_OAUTH_CLIENT_SECRET=$bad" ts_run FAKE_BWS_ESCAPES=1 -- bash -c 'echo ran'
+	[[ $code == 65 && $out == 'dilu-env: TAILSCALE_OAUTH_CLIENT_SECRET is invalid' && ! -e $prefix.1.name ]]
 	ck $? "ts-AC6: key '$bad': exit 65 naming the key only, no daemon, no command"
 done
 
@@ -2149,7 +2149,7 @@ fi
 # --- ts-AC12: nothing the Tailscale binaries print is shown ---
 marker='zzMARKERzz laptop.example-tail.ts.net'
 for mode in plain ship; do
-	s="TAILSCALE_CI_OAUTH_SECRET=$TSKEY"
+	s="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY"
 	[[ $mode == plain ]] || s+=" $loki_keys"
 	for path in ':' 'FAKE_TS_UP_EXIT=1' 'FAKE_TS_DAEMON_EXIT=always' 'FAKE_TS_LOGOUT=fail'; do
 		extra=()
@@ -2218,12 +2218,12 @@ done
 all_in=$(printf '%s\n' "${m_in[@]}")
 for list in DB_PASS ''; do
 	s="DB_PASS=$SECRET1"
-	[[ -n $list ]] && s+=" TAILSCALE_CI_OAUTH_SECRET=$TSKEY"
+	[[ -n $list ]] && s+=" TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY"
 	sec=$s ts_run "DILU_KEYS=$list" -- bash -c "$print_args" _ "${m_in[@]}"
 	[[ $code == 0 && $out == "$all_in" ]] && ((ts_ok))
 	ck $? "ts-AC13: a step that does not join prints names and addresses unchanged (DILU_KEYS='$list')"
 done
-sec="TAILSCALE_CI_OAUTH_SECRET=$TSKEY $loki_keys" ts_run -- bash -c "$print_args" _ "${m_in[@]}"
+sec="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY $loki_keys" ts_run -- bash -c "$print_args" _ "${m_in[@]}"
 con=$out p=$prefix
 prefix=$p.curl
 shipped stdout
@@ -2260,7 +2260,7 @@ for unit in '100.64.0.1 ' 'fd7a:115c:a1e0::1 ' 'h.example-tail.ts.net '; do
 	for mode in plain ship; do
 		name="ts-AC25: a 128 KiB line of '$unit' ($mode)"
 		need "$name" || continue
-		s="TAILSCALE_CI_OAUTH_SECRET=$TSKEY"
+		s="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY"
 		[[ $mode == plain ]] || s+=" $loki_keys"
 		sec=$s ts_run -- bash -c 's=$1; while ((${#s} < 131000)); do s+=$s; done; s=${s:0:131000}; printf "t0 - %s - - -\n" "${EPOCHREALTIME/,/.}" >>"$FAKE_TS_PREFIX.events"; printf "%s\n" "$s"' _ "$unit"
 		now_us
@@ -2310,7 +2310,7 @@ lines_with "$warn"
 ((n == 1)) && ts_env_clean
 ck $? "ts-AC14: two job proxy variables still give one warning, and tailscale sees neither"
 
-sec="TAILSCALE_CI_OAUTH_SECRET=$TSKEY $loki_keys" ts_run -- bash -c 'echo ran'
+sec="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY $loki_keys" ts_run -- bash -c 'echo ran'
 problems=''
 for f in "$prefix".curl.*.sel; do
 	rd t "$f"
@@ -2326,7 +2326,7 @@ for src in job secrets; do
 	if [[ $src == job ]]; then
 		ts_run "${planted[@]}" -- bash -c ':'
 	else
-		sec="TAILSCALE_CI_OAUTH_SECRET=$TSKEY ${planted[*]}" ts_run -- bash -c ':'
+		sec="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY ${planted[*]}" ts_run -- bash -c ':'
 	fi
 	ts_field start 4; sock=$field
 	ts_field start 6; port=$field
@@ -2351,7 +2351,7 @@ ck $? "ts-AC16: a job variable named ts reaches the command"
 shipped_line() {
 	local text=$1 p con
 	shift
-	sec="TAILSCALE_CI_OAUTH_SECRET=$TSKEY $loki_keys" ts_run "$@" -- bash -c ':'
+	sec="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY $loki_keys" ts_run "$@" -- bash -c ':'
 	con=$out p=$prefix
 	prefix=$p.curl
 	shipped dilu
@@ -2431,7 +2431,7 @@ if [[ -r $wf ]]; then
 		'environment: tailnet' 'timeout-minutes: 10' 'fail-fast: false' 'mode: proxy' 'mode: tun' '--user 1001' \
 		'--user 0 --cap-add=NET_ADMIN --device=/dev/net/tun' '${{ needs.build.outputs.run_ref }}'
 	wants "ts-AC21: tailnet-smoke: dedicated token, only the Tailscale key, leaves and checks the output and memory" \
-		'BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}' $'DILU_KEYS: TAILSCALE_CI_OAUTH_SECRET\n' \
+		'BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}' $'DILU_KEYS: TAILSCALE_OAUTH_CLIENT_SECRET\n' \
 		'shell: bash --noprofile --norc -euo pipefail {0}' 'dilu-env bash' 'tailnet joined' 'logout' 'VmHWM'
 	[[ $smoke =~ ts\\?\.net && $smoke == *100* ]]
 	code=- out='' ck $? "ts-AC21: tailnet-smoke looks for tailnet names and addresses in the output"
@@ -2441,7 +2441,7 @@ if [[ -r $wf ]]; then
 	all=''
 	while IFS= read -r l; do [[ $l =~ ^\ *# ]] || all+=$l$'\n'; done <"$wf"
 	problems=''
-	for t in TAILSCALE_CI_OAUTH_SECRET TAILNET_BWS_ACCESS_TOKEN 'environment: tailnet'; do
+	for t in TAILSCALE_OAUTH_CLIENT_SECRET TAILNET_BWS_ACCESS_TOKEN 'environment: tailnet'; do
 		rest=${all//"$t"/} in_job=${smoke//"$t"/}
 		((${#all} - ${#rest} == ${#smoke} - ${#in_job} && ${#all} > ${#rest})) || problems+=" [$t]"
 	done

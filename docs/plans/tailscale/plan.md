@@ -10,7 +10,7 @@ Do not build this on the planning VM: no `docker`, `make`, `go build` or test ru
 
 The join runs in run mode, after secrets are loaded and masks are built, and before the output maskers start, so the daemon never holds a masker pipe. In a joined step the command runs as a background job in its own process group so that `dilu-env` can trap signals, forward them and clean up. Steps that do not join keep today's code path.
 
-The key lives in a dedicated Bitwarden project read by a dedicated machine account, whose token is the secret `TAILNET_BWS_ACCESS_TOKEN` of a GitHub environment named `tailnet`, limited to `main`.
+The key is the existing `TAILSCALE_OAUTH_CLIENT_SECRET` (the OAuth client gains `tag:ci`), read by a CI machine account, whose token is the secret `TAILNET_BWS_ACCESS_TOKEN` of a GitHub environment named `tailnet`, limited to `main`.
 
 TUN is the documented default for a consumer that reaches raw tailnet IPs, since tools that ignore proxy variables work under it. Userspace proxy mode is the fallback. The image picks the mode by detection, as before.
 
@@ -52,7 +52,7 @@ Rejected:
 
 | Name | Where | Contract |
 |---|---|---|
-| `TAILSCALE_CI_OAUTH_SECRET` | dedicated Bitwarden project | The only trigger. Never exported to the command, `tailscale`, `tailscaled` or curl. A job variable of this name is unset before `bws` runs. |
+| `TAILSCALE_OAUTH_CLIENT_SECRET` | dedicated Bitwarden project | The only trigger. Never exported to the command, `tailscale`, `tailscaled` or curl. A job variable of this name is unset before `bws` runs. |
 | `TAILNET_BWS_ACCESS_TOKEN` | secret of GitHub environment `tailnet` | Token of the dedicated machine account. Never a repository secret. Joined steps map it to the `BWS_ACCESS_TOKEN` env var; a missing environment secret then cannot fall back to the repository token by name. |
 | `ts_key` | dump mode to outer mode | Dump mode prints `ts_key=<quoted value>` (not exported) when the secret exists and is wanted (list empty, or listed with or without `?`). |
 | fd 9 and `DILU_TS=1` | outer to run mode | Same pattern as the Loki handoff on fd 8. Outer mode unsets a job's `DILU_TS`. `DILU_TS=1` with an unreadable or empty fd 9 exits 70 before the command. |
@@ -76,7 +76,7 @@ Every new internal variable is initialised before use: a job can export lower-ca
 - `dilu-env: tailnet join failed: daemon did not start` / `timeout` / `tailscale up exit N`
 - `dilu-env: warning: the job's proxy variables are replaced for this command`
 - `dilu-env: warning: tailnet logout failed`
-- `dilu-env: TAILSCALE_CI_OAUTH_SECRET is invalid` (exit 65)
+- `dilu-env: TAILSCALE_OAUTH_CLIENT_SECRET is invalid` (exit 65)
 - `dilu-env: tailnet handoff failed` (exit 70)
 
 With Loki shipping on, the joined, failed and warning lines also go to the `job="dilu"` stream. They hold no names and no values.
@@ -161,8 +161,8 @@ Order: 1, then 2, then 3, then 4 and 5 (parallel, both after 3; step 5 also wait
 - Goal: the lifecycle above, with fakes.
 - Files: `bin/dilu-env`, `tests/run.sh`, `tests/fake/tailscale`, `Makefile`.
 - Do:
-  - Dump mode: handle `TAILSCALE_CI_OAUTH_SECRET` after the found check in the name loop (so a required missing key still exits 65), print `ts_key=%q`, `continue`. It is never added to `names`.
-  - Outer mode: `unset TAILSCALE_CI_OAUTH_SECRET DILU_TS ts_key` before `bws`. After `eval`, when `ts_key` is set: under `LC_ALL=C` require `tskey-client-` plus at least one character and no `?` or whitespace, else exit 65 naming the key only. Open fd 9, export `DILU_TS=1`, unset `ts_key`.
+  - Dump mode: handle `TAILSCALE_OAUTH_CLIENT_SECRET` after the found check in the name loop (so a required missing key still exits 65), print `ts_key=%q`, `continue`. It is never added to `names`.
+  - Outer mode: `unset TAILSCALE_OAUTH_CLIENT_SECRET DILU_TS ts_key` before `bws`. After `eval`, when `ts_key` is set: under `LC_ALL=C` require `tskey-client-` plus at least one character and no `?` or whitespace, else exit 65 naming the key only. Open fd 9, export `DILU_TS=1`, unset `ts_key`.
   - First, prototype the watchdog's two pipes and the join-status line back to `dilu-env` (lifecycle 4, 7, 8, 12) against the fake, including end of file while the join is in progress and `kill -9` of `dilu-env`. Report which construct works before building the rest. Stop and report if none does.
   - Run mode: the lifecycle above, including the watchdog and the Loki join lines (the `ctl` tables must exist before the join). The not-joined path keeps today's behaviour.
   - Fake: one bash script mounted over `/usr/local/libexec/dilu/tailscaled`, dispatching on `${0##*/}`. Records under `FAKE_TS_PREFIX` (read from the parent's startup environment, as `tests/fake/curl` does): argv, `export -p`, the text read from the `--auth-key` file, and `start`/`stop`/`logout` events with times. The daemon creates the socket path as a plain file, claims its port with a `noclobber` file (exit 1 if taken), and waits for `TERM`. Switches: daemon exits early (first N starts or always), daemon never creates the socket, `up` exit N, `up` hangs, `up` succeeds after N seconds, logout fails, logout hangs, marker text on stdout and stderr.
@@ -184,7 +184,7 @@ Order: 1, then 2, then 3, then 4 and 5 (parallel, both after 3; step 5 also wait
 
 - Files: `.specify/memory/constitution.md`, `README.md`.
 - Constitution 2.2.0 to 3.0.0, Last Amended set to the merge date, reason in the PR description:
-  - I: cap 96 MiB; "MUST NOT run a daemon" becomes: no daemon except `tailscaled`, started by `dilu-env` for the length of one step that loads `TAILSCALE_CI_OAUTH_SECRET` and stopped before it exits.
+  - I: cap 96 MiB; "MUST NOT run a daemon" becomes: no daemon except `tailscaled`, started by `dilu-env` for the length of one step that loads `TAILSCALE_OAUTH_CLIENT_SECRET` and stopped before it exits.
   - II and VII: that key is held by `dilu-env`, passed to `tailscale` through a pipe, never exported.
   - III: TUN needs vendor-specific container options; proxy mode needs none.
   - V: a failed join exits 69 without running the command.
@@ -201,7 +201,7 @@ Order: 1, then 2, then 3, then 4 and 5 (parallel, both after 3; step 5 also wait
 - Precondition: the lead has written the memory ceiling into step 1.
 - Files: `.github/workflows/release.yml`, `.github/check-main-run.sh`, `tests/check-main-run.sh`, `tests/fake/gh`, `tests/run.sh`, `Makefile` (mount `.github/workflows` read-only into the test container; lint the new scripts).
 - Do:
-  - Job `tailnet-smoke`: `name: tailnet-smoke (${{ matrix.mode }})`, `needs: build`, `if: github.event_name == 'push' && github.ref == 'refs/heads/main'`, `environment: tailnet`, `timeout-minutes: 10`, `strategy.fail-fast: false`, matrix `include` of `proxy` (`options: --user 1001`) and `tun` (`options: --user 0 --cap-add=NET_ADMIN --device=/dev/net/tun`), container `needs.build.outputs.run_ref`. One step, no checkout or other action, `shell: bash --noprofile --norc -euo pipefail {0}`, `env:` `BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}` and `DILU_KEYS: TAILSCALE_CI_OAUTH_SECRET`. It runs `dilu-env bash -c '<write tailscaled VmRSS and VmHWM from /proc/*/status to /tmp/ts-mem>'`, captures console output, asserts status 0, `tailnet joined (<mode>)`, no `.ts.net`, no `100.` range address, no logout warning; prints both memory values and fails when `VmHWM` exceeds the ceiling.
+  - Job `tailnet-smoke`: `name: tailnet-smoke (${{ matrix.mode }})`, `needs: build`, `if: github.event_name == 'push' && github.ref == 'refs/heads/main'`, `environment: tailnet`, `timeout-minutes: 10`, `strategy.fail-fast: false`, matrix `include` of `proxy` (`options: --user 1001`) and `tun` (`options: --user 0 --cap-add=NET_ADMIN --device=/dev/net/tun`), container `needs.build.outputs.run_ref`. One step, no checkout or other action, `shell: bash --noprofile --norc -euo pipefail {0}`, `env:` `BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}` and `DILU_KEYS: TAILSCALE_OAUTH_CLIENT_SECRET`. It runs `dilu-env bash -c '<write tailscaled VmRSS and VmHWM from /proc/*/status to /tmp/ts-mem>'`, captures console output, asserts status 0, `tailnet joined (<mode>)`, no `.ts.net`, no `100.` range address, no logout warning; prints both memory values and fails when `VmHWM` exceeds the ceiling.
   - `tag` does no live join. It keeps `needs: [build, smoke]`, gains `permissions: contents: read, actions: read`, and before tagging runs `.github/check-main-run.sh "$GITHUB_SHA"` with `GH_TOKEN: ${{ github.token }}`.
   - The script uses `gh api`: find a successful `push` run of `release.yml` on branch `main` with `head_sha` equal to the commit; then list that run's latest jobs and require both `tailnet-smoke (proxy)` and `tailnet-smoke (tun)` with conclusion `success`. No run, a run still in progress, an API error or a missing or skipped entry fails. A tag pushed before the `main` run finished therefore fails; re-run the job afterwards.
   - `tests/check-main-run.sh` (host, in `build`) puts `tests/fake/gh` on `PATH`: no run, API error, one entry missing, one entry failed, both successful.
@@ -215,7 +215,7 @@ Order: 1, then 2, then 3, then 4 and 5 (parallel, both after 3; step 5 also wait
 - Goal: a mistake cannot put the key or the dedicated token in an unsafe job there.
 - Repo: `/home/paseo/workspace/infrastructure` (detached HEAD: branch from `origin/main`; pick the next spec number unused by any local or remote branch).
 - Files: `.specify/memory/constitution.md` (1.5.0 to 2.0.0: new rule under Principle I, and Principle II "exactly one secret" redefined to allow `TAILNET_BWS_ACCESS_TOKEN` as an environment secret), `tests/repo.sh` (checks plus mutation cases; its rule that only `secrets.BWS_ACCESS_TOKEN` may be read must allow `TAILNET_BWS_ACCESS_TOKEN` in a joined job with `environment: tailnet` and nowhere else), `README.md`, `specs/NNN-tailnet-consumer-guard/{spec,plan,tasks}.md` (that constitution requires Spec Kit).
-- A joined job is one that names `TAILSCALE_CI_OAUTH_SECRET` anywhere (match the whole name, so `TAILSCALE_OAUTH_CLIENT_SECRET` is not caught; a `DILU_KEYS` built from an expression counts) or `TAILNET_BWS_ACCESS_TOKEN`, or declares `environment: tailnet`. Checks, failing closed on forms the line parser cannot read:
+- A joined job is one that names `TAILSCALE_OAUTH_CLIENT_SECRET` anywhere (match the whole name, so `TAILSCALE_OAUTH_CLIENT_SECRET` is not caught; a `DILU_KEYS` built from an expression counts) or `TAILNET_BWS_ACCESS_TOKEN`, or declares `environment: tailnet`. Checks, failing closed on forms the line parser cannot read:
   1. Job-level `if:` exactly `github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)`.
   2. `environment: tailnet`.
   3. No `self-hosted` in `runs-on`.
@@ -352,7 +352,7 @@ Rollback, in this order, because an older image exports the key to the command:
 2. Delete the Bitwarden secret, or remove it from that machine account's project.
 3. Re-pin every consumer to `sha256:cd825a668a964ffe081a5daec0df149bde530d647ce4a617cfc715f00cbfdfc9` (tag `sha-1ba532b…`, still published; all infrastructure pins use it today).
 
-If access must be cut: delete the OAuth client, revoke every auth key it created, remove all `tag:ci` devices, rotate the machine token. To remove the feature, revert the merge commit and amend the constitution back to a 64 MiB cap. If no consumer uses it within 30 days of release, do that (spec).
+If access must be cut: remove `tag:ci` from the OAuth client, revoke its `tag:ci` auth keys, remove all `tag:ci` devices, rotate the CI machine token; rotate the client secret too if it leaked. To remove the feature, revert the merge commit and amend the constitution back to a 64 MiB cap. If no consumer uses it within 30 days of release, do that (spec).
 
 ## Devops infrastructure assessment
 

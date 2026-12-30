@@ -280,7 +280,7 @@ jobs:
         shell: bash --noprofile --norc -euo pipefail {0}
         env:
           BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}
-          DILU_KEYS: TAILSCALE_CI_OAUTH_SECRET
+          DILU_KEYS: TAILSCALE_OAUTH_CLIENT_SECRET
           MODE: ${{ matrix.mode }}
         run: |
           code=0
