@@ -152,7 +152,7 @@ Order: 1, then 2, then 3, then 4 and 5 (parallel, both after 3; step 5 also wait
   - `check-tailscale-sum`: copy the build context to a temp directory, corrupt the `h1:` value of `tailscale.com` in `go.sum`, run `docker build --target tsbuild`, and succeed only if it fails with a checksum mismatch.
   - CI: add `make check-tailscale`, `make check-tailscale-sum`, `tests/check-size.sh` to `build`. After the Trivy scan, a second run of the same pinned action with `list-all-pkgs: true` and JSON output, then `jq` for `tailscale.com` at the `go.mod` version. On `schedule` only, a report-only (`continue-on-error`) `govulncheck@v1.11.0 -mode=binary` on the binary copied out of the image. This one step is both assessments' `govulncheck` requirement.
   - Dependabot: `gomod`, `directory: /image/tailscale`, `allow: dependency-name: tailscale.com`, weekly.
-- Acceptance: AC 18, 19, 20, 27 green in CI. Report the image size (baseline 54,654,509 bytes, overlay2), binary size, storage driver, `VmHWM` after the proxied requests, and whether Trivy lists the version. The lead writes the memory ceiling, about twice that `VmHWM`, into this plan: ceiling not yet set. The daemon in this measurement is not logged in, so record the first live figures against it too.
+- Acceptance: AC 18, 19, 20, 27 green in CI. Report the image size (baseline 54,654,509 bytes, overlay2), binary size, storage driver, `VmHWM` after the proxied requests, and whether Trivy lists the version. The lead writes the memory ceiling, about twice that `VmHWM`, into this plan: ceiling 40 MiB (40,960 kB) `VmHWM`; step 1 measured about 20,200 kB after proxied requests. The daemon in this measurement is not logged in, so record the first live figures against it too.
 - Stop rule: if `check-size` fails, stop. Report the image size, the binary size and the tag list to the lead. Do not raise the cap, add `ts_omit` tags beyond the list, compress the binary or drop another component. Also stop and report if the tag set fails to compile or AC 18 or 27 cannot pass.
 - Constraints: never build locally. Every download pinned and verified. No `-tags` in the `gotest`/`gobuild` stages. PR runs do not write the build cache, so each push recompiles Tailscale until `main` has built it once; accept that.
 
@@ -423,7 +423,7 @@ No blockers. Decisions by the lead, 2026-12-30.
 - TUN mode with real routes is untested until the first `main` run.
 - The cleanup step is untested until AC 22.
 - The watchdog's two-pipe construct is unproven until step 2's prototype.
-- The memory ceiling is unset until step 1 reports.
+- The 40 MiB memory ceiling comes from a daemon that was not logged in (about 20,200 kB); the first `main` run gives the first live figure.
 - Code that runs earlier in a joined job can take the key; the separate-job rule narrows this only.
 - The guard is text checks on the consumer's own branch. The environment branch policy is the control. `development-private` may be on a plan that does not enforce it: check before giving it the token.
 - "Loki on in public repos" is a rule a text check cannot prove.

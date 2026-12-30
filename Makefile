@@ -1,6 +1,6 @@
 IMAGE ?= dilu-runner:dev
 TUN_DEVICE ?= /dev/net/tun
-SHELL_FILES := bin/dilu-env bin/tail tests/run.sh tests/fake/bws tests/fake/curl tests/fake/dilu-env-cap .github/dockerhub-login.sh \
+SHELL_FILES := bin/dilu-env bin/tail tests/run.sh tests/fake/bws tests/fake/curl tests/fake/dilu-env-cap .github/dockerhub-login.sh .github/check-main-run.sh \
 	tests/fake/tailscale tests/fake/gh tests/check-tailscale.sh tests/check-tailscale-sum.sh \
 	tests/check-size.sh tests/check-tun.sh tests/check-main-run.sh
 
