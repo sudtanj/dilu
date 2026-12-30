@@ -126,9 +126,10 @@ RUN set -eu; \
         -ldflags "-s -w -X tailscale.com/version.longStamp=$V -X tailscale.com/version.shortStamp=$V" \
         -o /out/usr/local/libexec/dilu/tailscaled tailscale.com/cmd/tailscaled; \
     info=$(go version -m /out/usr/local/libexec/dilu/tailscaled); \
+    echo "$info" | head -n 4; \
     echo "$info" | grep -q 'CGO_ENABLED=0'; \
     echo "$info" | grep -q -- '-trimpath=true'; \
-    echo "$info" | grep -Eq "dep[[:space:]]+tailscale\.com[[:space:]]+v$V([[:space:]]|\$)"; \
+    echo "$info" | grep -Eq "(mod|dep)[[:space:]]+tailscale\.com[[:space:]]+v$V([[:space:]]|\$)"; \
     echo "tailscaled: $(wc -c </out/usr/local/libexec/dilu/tailscaled) bytes"; \
     ln -s tailscaled /out/usr/local/libexec/dilu/tailscale; \
     install -D -m 0644 "$(go list -m -f '{{.Dir}}' tailscale.com)/LICENSE" /out/usr/share/licenses/tailscale/LICENSE
