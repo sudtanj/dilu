@@ -381,7 +381,7 @@ nothing. Pin the new digest in a consumer before a step sets `DILU_TAILNET`.
 To go back to an older image, keep this order:
 
 1. Remove the key from each consumer's `DILU_KEYS`, or disable the job.
-2. Delete the Bitwarden secret, or remove it from that machine account's project.
+2. Remove the CI machine account's read access to the project that holds the secret. Do not delete the secret: VM setup uses it.
 3. Pin each consumer to the previous digest.
 
 ## Limits

@@ -350,7 +350,7 @@ Order:
 Rollback, in this order, because an older image ignores `DILU_TAILNET` and exports the key to the command:
 
 1. Remove the key from each consumer's `DILU_KEYS`, or disable the job.
-2. Delete the Bitwarden secret, or remove it from that machine account's project.
+2. Remove the CI machine account's read access to the project that holds the secret. Do not delete the secret: VM setup uses it.
 3. Re-pin every consumer to `sha256:cd825a668a964ffe081a5daec0df149bde530d647ce4a617cfc715f00cbfdfc9` (tag `sha-1ba532b…`, still published; all infrastructure pins use it today).
 
 If access must be cut: remove `tag:ci` from the OAuth client, revoke its `tag:ci` auth keys, remove all `tag:ci` devices, rotate the CI machine token; rotate the client secret too if it leaked. To remove the feature, revert the merge commit and amend the constitution back to a 64 MiB cap. If no consumer uses it within 30 days of release, do that (spec).

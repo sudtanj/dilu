@@ -226,7 +226,7 @@ A holder of the secret can mint reusable, non-ephemeral keys for every tag the c
 The order matters, because an older image ignores `DILU_TAILNET` and hands the secret to the command:
 
 1. Remove the key from each consumer's `DILU_KEYS`, or disable the job.
-2. Delete the Bitwarden secret, or remove it from that machine account's project.
+2. Remove the CI machine account's read access to the project that holds the secret. Do not delete the secret: VM setup uses it.
 3. Re-pin every consumer to the previous digest.
 
 ## Edge cases
