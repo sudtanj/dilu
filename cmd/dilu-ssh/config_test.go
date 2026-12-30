@@ -84,7 +84,6 @@ func wantUsage(t *testing.T, err error, name string, values ...string) {
 
 // AC 3
 func TestConfigValid(t *testing.T) {
-	testFirst(t)
 	env := validEnv(t)
 	cfg, err := loadConfig(getenvOf(env), validArgs())
 	if err != nil {
@@ -101,7 +100,6 @@ func TestConfigValid(t *testing.T) {
 
 // AC 3
 func TestConfigAccepted(t *testing.T) {
-	testFirst(t)
 	cases := []struct {
 		flag, value, wantHost string
 		wantPort              uint16
@@ -146,7 +144,6 @@ func TestConfigAccepted(t *testing.T) {
 
 // AC 3, AC 10
 func TestConfigFlagErrors(t *testing.T) {
-	testFirst(t)
 	cases := []struct {
 		name string
 		args []string
@@ -195,7 +192,6 @@ func TestConfigFlagErrors(t *testing.T) {
 
 // AC 4: there is no password flag, and a try at one is not echoed.
 func TestNoPasswordFlag(t *testing.T) {
-	testFirst(t)
 	secret := "argv-secret-" + rand.Text()
 	for _, args := range [][]string{
 		append(validArgs(), "--password", secret),
@@ -208,7 +204,6 @@ func TestNoPasswordFlag(t *testing.T) {
 
 // AC 3
 func TestConfigPasswordRequired(t *testing.T) {
-	testFirst(t)
 	env := validEnv(t)
 	delete(env, "DILU_SSH_PASSWORD")
 	_, err := loadConfig(getenvOf(env), validArgs())
@@ -230,7 +225,6 @@ func certPin(t *testing.T) string {
 
 // AC 5
 func TestPinRequired(t *testing.T) {
-	testFirst(t)
 	pin := strings.TrimSpace(pinOf(t, "ed25519"))
 	cases := []struct{ name, value string }{
 		{"unset", ""},
@@ -260,7 +254,6 @@ func TestPinRequired(t *testing.T) {
 
 // AC 5: the line `cat ssh_host_*_key.pub` prints, with its comment and newline, is accepted.
 func TestPinAccepted(t *testing.T) {
-	testFirst(t)
 	for _, keyType := range []string{"ed25519", "rsa", "ecdsa"} {
 		pin := strings.TrimSpace(pinOf(t, keyType))
 		for _, raw := range []string{pin, pin + "\n", pin + " root@host-comment\r\n", "  " + pin + "  "} {
@@ -280,7 +273,6 @@ func TestPinAccepted(t *testing.T) {
 
 // AC 7
 func TestConfigProxy(t *testing.T) {
-	testFirst(t)
 	good := []struct{ value, want string }{
 		{"", ""},
 		{"socks5://127.0.0.1:1055", "127.0.0.1:1055"},
@@ -321,7 +313,6 @@ func TestConfigProxy(t *testing.T) {
 
 // AC 3, AC 5: only the three documented variables are read.
 func TestConfigReadsOnlyItsVariables(t *testing.T) {
-	testFirst(t)
 	env := validEnv(t)
 	read := map[string]bool{}
 	_, err := loadConfig(func(k string) string {

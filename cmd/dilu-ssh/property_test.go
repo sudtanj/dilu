@@ -31,7 +31,6 @@ type fault struct {
 }
 
 func TestPropertyFaultMatrix(t *testing.T) {
-	testFirst(t)
 	rng := mrand.New(mrand.NewSource(20261230))
 	statuses := []uint32{0, 0, 1, 7, 64, 127, 199, 200, 207, 255, 256}
 	for i := 0; i < 80; i++ {
@@ -129,7 +128,6 @@ func (c chunkReader) Read(p []byte) (int, error) {
 }
 
 func TestPropertyStdinRoundTrip(t *testing.T) {
-	testFirst(t)
 	rng := mrand.New(mrand.NewSource(7))
 	sizes := []int{0, 1, 16383, 16384, 16385, 32768, 32769, 1 << 20}
 	for i := 0; i < 6; i++ {
@@ -154,7 +152,6 @@ func TestPropertyStdinRoundTrip(t *testing.T) {
 
 // Invariant 3: a pin that loads is one line holding exactly one plain key.
 func TestPropertyPinMutations(t *testing.T) {
-	testFirst(t)
 	rng := mrand.New(mrand.NewSource(11))
 	pin := strings.TrimSpace(pinOf(t, "ed25519"))
 	extras := []string{"\n", "\r", " ", "#", "x", "=", ",", "\"", "ssh-ed25519 ", "no-pty ", "\x00", "é"}
@@ -189,7 +186,6 @@ func TestPropertyPinMutations(t *testing.T) {
 
 // Any host, port and proxy either loads within the rules or is a usage error.
 func TestPropertyConfigValues(t *testing.T) {
-	testFirst(t)
 	rng := mrand.New(mrand.NewSource(3))
 	alphabet := []rune("0123456789012345.:[]%/@-+ abcfsoh\n")
 	for i := 0; i < 3000; i++ {

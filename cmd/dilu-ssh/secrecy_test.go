@@ -15,7 +15,6 @@ import (
 
 // AC 4, AC 10: every failure class and success, with random markers.
 func TestPasswordNeverPrinted(t *testing.T) {
-	testFirst(t)
 	silent := newSilentServer(t)
 	started := make(chan struct{})
 	scenarios := []struct {
@@ -85,7 +84,6 @@ func TestPasswordNeverPrinted(t *testing.T) {
 
 // The password must not leave through an error value either.
 func TestConfigErrorsHoldNoSecret(t *testing.T) {
-	testFirst(t)
 	password := "pw-" + rand.Text()
 	for _, breakIt := range []func(map[string]string){
 		func(m map[string]string) { m["DILU_SSH_HOST_KEY"] = password },

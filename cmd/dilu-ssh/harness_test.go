@@ -1,4 +1,4 @@
-// Test-first suite for docs/plans/dilu-ssh. Each test calls testFirst; remove that line as the test passes.
+// Tests for docs/plans/dilu-ssh.
 //
 // Names the tests use beyond the plan's Interfaces block, copied from dilu-gcp-ssh:
 //   toolErr{class class; msg string}, class.exit() int, classUsage, classAuth, classHostKey, classTunnel,
@@ -23,11 +23,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 )
-
-func testFirst(t *testing.T) {
-	t.Helper()
-	t.Skip("test-first")
-}
 
 const (
 	testUser     = "marker-user-7f3a"

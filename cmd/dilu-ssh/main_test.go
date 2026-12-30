@@ -86,7 +86,6 @@ func pinFor(s *fakeSSHD) string { return pinLine(s.hostKey.PublicKey()) }
 
 // AC 1, 2, 4, 7: the health script of the spec, through both network modes.
 func TestBinaryRunsScript(t *testing.T) {
-	testFirst(t)
 	for _, mode := range []string{"proxy", "tun"} {
 		t.Run(mode, func(t *testing.T) {
 			sshd := newFakeSSHD(t, "ed25519")
@@ -125,7 +124,6 @@ func TestBinaryRunsScript(t *testing.T) {
 
 // AC 3, 5, 7: exit 200 with nothing sent to the network.
 func TestBinaryRejectsBeforeNetwork(t *testing.T) {
-	testFirst(t)
 	sshd := newFakeSSHD(t, "ed25519")
 	socks := newFakeSOCKS(t)
 	good := stepEnv(pinFor(sshd), socks.addr())
@@ -169,7 +167,6 @@ func TestBinaryRejectsBeforeNetwork(t *testing.T) {
 
 // AC 6 through the real binary.
 func TestBinaryWrongHostKey(t *testing.T) {
-	testFirst(t)
 	sshd := newFakeSSHD(t, "ed25519")
 	pin := pinLine(newSigner(t, "ed25519").PublicKey())
 	p := start(t, stepEnv(pin, newFakeSOCKS(t).addr()), nil, stepArgs(t, sshd.addr())...)
@@ -180,7 +177,6 @@ func TestBinaryWrongHostKey(t *testing.T) {
 
 // AC 9: main's own signal handling.
 func TestBinarySignals(t *testing.T) {
-	testFirst(t)
 	for _, c := range []struct {
 		sig  syscall.Signal
 		want int
@@ -215,7 +211,6 @@ func TestBinarySignals(t *testing.T) {
 
 // AC 9
 func TestExitCodeConstants(t *testing.T) {
-	testFirst(t)
 	for i, c := range []struct {
 		class class
 		code  int
@@ -237,7 +232,6 @@ func TestExitCodeConstants(t *testing.T) {
 
 // AC 11: the limits of an app whose duration fields are zero.
 func TestDefaultTimeouts(t *testing.T) {
-	testFirst(t)
 	if defaultConnectBudget != 30*time.Second || defaultSetupTimeout != 15*time.Second {
 		t.Errorf("connect budget %v, setup %v", defaultConnectBudget, defaultSetupTimeout)
 	}

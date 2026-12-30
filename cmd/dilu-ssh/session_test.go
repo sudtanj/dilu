@@ -20,7 +20,6 @@ func randomBytes(n int) []byte {
 
 // AC 2: the consumer pipes a script into `bash -s`.
 func TestStdinReachesRemoteCommand(t *testing.T) {
-	testFirst(t)
 	script := []byte(strings.Repeat("echo 'health check line' # é\x00\n", 300))
 	for name, in := range map[string][]byte{
 		"empty":     nil,
@@ -49,7 +48,6 @@ func TestStdinReachesRemoteCommand(t *testing.T) {
 
 // AC 2
 func TestRemoteExitsEarlyWithStdinPending(t *testing.T) {
-	testFirst(t)
 	t.Run("large unread stdin", func(t *testing.T) {
 		e := newEnv(t)
 		e.setStdin(bytes.NewReader(randomBytes(10 << 20)))
@@ -85,7 +83,6 @@ func (f *failingReader) Read(p []byte) (int, error) {
 
 // AC 9, AC 10: a read error must not look like EOF, and its text is not printed.
 func TestStdinReadError(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	e.setStdin(&failingReader{data: []byte("before the error"), err: errors.New("read-error-marker")})
 	e.sshd.behavior = e.sshd.echoStdin(0)
@@ -100,7 +97,6 @@ func TestStdinReadError(t *testing.T) {
 
 // AC 1
 func TestExitStatusPassThrough(t *testing.T) {
-	testFirst(t)
 	for _, n := range []uint32{0, 1, 7, 64, 127, 199} {
 		t.Run(strconv.Itoa(int(n)), func(t *testing.T) {
 			e := newEnv(t)
@@ -121,7 +117,6 @@ func TestExitStatusPassThrough(t *testing.T) {
 
 // AC 1, AC 9
 func TestRemoteHighStatusIs205(t *testing.T) {
-	testFirst(t)
 	for _, n := range []uint32{200, 207, 255} {
 		t.Run(strconv.Itoa(int(n)), func(t *testing.T) {
 			e := newEnv(t)
@@ -137,7 +132,6 @@ func TestRemoteHighStatusIs205(t *testing.T) {
 
 // AC 9
 func TestStatusOutOfRangeOrMissing(t *testing.T) {
-	testFirst(t)
 	for name, b := range map[string]execBehavior{
 		"256":       exitWith(256),
 		"65536":     exitWith(1 << 16),
@@ -154,7 +148,6 @@ func TestStatusOutOfRangeOrMissing(t *testing.T) {
 
 // AC 10: a signal exit maps to 128+N as in dilu-gcp-ssh, and the server's message is not printed.
 func TestExitSignal(t *testing.T) {
-	testFirst(t)
 	for sig, want := range map[string]int{"TERM": 143, "KILL": 137} {
 		e := newEnv(t)
 		e.sshd.behavior = exitSignal(sig, "exit-message-marker")
@@ -169,7 +162,6 @@ func TestExitSignal(t *testing.T) {
 
 // AC 9
 func TestDropMidRunIs206(t *testing.T) {
-	testFirst(t)
 	for name, b := range map[string]execBehavior{
 		"after output": func(s *sshdSession) {
 			_, _ = io.WriteString(s.ch, "partial")
@@ -190,7 +182,6 @@ func TestDropMidRunIs206(t *testing.T) {
 
 // AC 2
 func TestOutputStreamsStaySeparate(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	e.sshd.behavior = writeBoth("to-stdout\x00\xff\n::warning::x\n", "to-stderr", 3)
 	if code := e.run(); code != 3 {
@@ -207,7 +198,6 @@ func TestOutputStreamsStaySeparate(t *testing.T) {
 
 // AC 1
 func TestCommandArrivesUnchanged(t *testing.T) {
-	testFirst(t)
 	for _, cmd := range []string{"echo hi", "printf 'a\nb'; echo \xff\xfe", "  spaced  ", `bash -c "$(cat)"`} {
 		e := newEnv(t)
 		e.a.cfg.command = cmd
@@ -222,7 +212,6 @@ func TestCommandArrivesUnchanged(t *testing.T) {
 
 // AC 1
 func TestOnlyExecIsRequested(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	if code := e.run(); code != 0 {
 		t.Fatalf("exit %d", code)
@@ -234,7 +223,6 @@ func TestOnlyExecIsRequested(t *testing.T) {
 
 // AC 9
 func TestExecRejected(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	e.sshd.rejectExec = true
 	e.wantTool(e.run(), 204)
@@ -242,7 +230,6 @@ func TestExecRejected(t *testing.T) {
 
 // AC 11: a silent exec request may have run the command, so it is 206; an unopened channel is 204.
 func TestSessionSetupTimeout(t *testing.T) {
-	testFirst(t)
 	for _, c := range []struct {
 		name           string
 		open, exec     bool
@@ -269,7 +256,6 @@ func TestSessionSetupTimeout(t *testing.T) {
 
 // AC 11: three answered keepalives, each followed by a wait longer than the reply limit.
 func TestKeepaliveAnswered(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	e.a.sleep = sleepFor(200 * time.Millisecond)
 	release := make(chan struct{})
@@ -292,7 +278,6 @@ func TestKeepaliveAnswered(t *testing.T) {
 
 // AC 11
 func TestKeepaliveTimeout(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	e.a.sleep = sleepFor(200 * time.Millisecond)
 	e.sshd.muteKeepalive.Store(true)
@@ -313,7 +298,6 @@ func (panicReader) Read([]byte) (int, error) { panic("panic-value-marker " + tes
 
 // AC 9, AC 10: a panic in either goroutine exits 207 and its value is never printed.
 func TestPanicExit207(t *testing.T) {
-	testFirst(t)
 	for name, set := range map[string]func(*env){
 		"in the dial": func(e *env) { e.dial.boom = "panic-value-marker " + testPassword },
 		"in the stdin goroutine": func(e *env) {

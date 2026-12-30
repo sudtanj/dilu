@@ -13,7 +13,6 @@ import (
 
 // AC 6
 func TestPinMatch(t *testing.T) {
-	testFirst(t)
 	cases := []struct {
 		keyType string
 		offers  string
@@ -44,7 +43,6 @@ func TestPinMatch(t *testing.T) {
 
 // AC 6
 func TestPinMismatchSendsNoPassword(t *testing.T) {
-	testFirst(t)
 	for _, c := range []struct{ name, server, pin string }{
 		{"another ed25519 key", "ed25519", "ed25519"},
 		{"another rsa key", "rsa", "rsa"},
@@ -70,7 +68,6 @@ func TestPinMismatchSendsNoPassword(t *testing.T) {
 
 // AC 3 and the spec's edge case: the password and user are the exact bytes.
 func TestPasswordBytesExact(t *testing.T) {
-	testFirst(t)
 	for _, pw := range []string{"pa ss $HOME 'q' \"d\" é漢\n", "  padded  ", "\r\n\ttabs"} {
 		e := newEnv(t)
 		e.a.cfg.password, e.sshd.password = pw, pw
@@ -89,7 +86,6 @@ func TestPasswordBytesExact(t *testing.T) {
 
 // AC 8
 func TestWrongPassword(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	e.sshd.password = "something else"
 	e.wantTool(e.run(), 201)
@@ -103,7 +99,6 @@ func TestWrongPassword(t *testing.T) {
 
 // AC 8
 func TestKeyboardInteractiveOnly(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	e.sshd.kbdOnly = true
 	e.wantTool(e.run(), 201)
@@ -114,7 +109,6 @@ func TestKeyboardInteractiveOnly(t *testing.T) {
 
 // AC 8: x/crypto's server sends the disconnect instead of the failure once MaxAuthTries is reached.
 func TestAuthDisconnectIs204(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	e.sshd.password, e.sshd.maxTries = "something else", 1
 	e.wantTool(e.run(), 204)
@@ -125,7 +119,6 @@ func TestAuthDisconnectIs204(t *testing.T) {
 
 // AC 8, AC 11
 func TestConnectRetries(t *testing.T) {
-	testFirst(t)
 	t.Run("connect is retried", func(t *testing.T) {
 		e := newEnv(t)
 		e.dial.fail = 2
@@ -180,7 +173,6 @@ func shortConnect(e *env) {
 
 // AC 9, AC 11
 func TestConnectTimeout(t *testing.T) {
-	testFirst(t)
 	for name, set := range map[string]func(*env){
 		"closed port":        func(e *env) { e.a.cfg.port = closedPort(e.t).Port() },
 		"dial never returns": func(e *env) { e.dial.block = true },
@@ -203,7 +195,6 @@ func TestConnectTimeout(t *testing.T) {
 
 // AC 11
 func TestHandshakeTimeout(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	srv := newSilentServer(t)
 	e.a.cfg.port = netip.MustParseAddrPort(srv.ln.Addr().String()).Port()
@@ -220,7 +211,6 @@ func TestHandshakeTimeout(t *testing.T) {
 
 // The handshake deadline must not stay on the connection, or a long command would be cut off.
 func TestCommandOutlivesHandshakeTimeout(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	e.a.handshakeTimeout, e.a.sessionSetup = time.Second, time.Second
 	e.sshd.behavior = func(s *sshdSession) {
@@ -234,7 +224,6 @@ func TestCommandOutlivesHandshakeTimeout(t *testing.T) {
 
 // AC 10
 func TestBannerNeverPrinted(t *testing.T) {
-	testFirst(t)
 	for _, password := range []string{testPassword, "other"} {
 		e := newEnv(t)
 		e.sshd.banner = "banner-marker\n::error::banner-marker\n"
@@ -248,7 +237,6 @@ func TestBannerNeverPrinted(t *testing.T) {
 
 // AC 7
 func TestSOCKSProxy(t *testing.T) {
-	testFirst(t)
 	t.Run("whole run goes through the proxy", func(t *testing.T) {
 		e := newEnv(t)
 		socks := newFakeSOCKS(t)
@@ -322,7 +310,6 @@ func cancelWhen(e *env, sig syscall.Signal, what string, ready func() bool) int 
 
 // AC 9
 func TestSignalBeforeStart(t *testing.T) {
-	testFirst(t)
 	srv := newSilentServer(t)
 	cases := []struct {
 		name  string
@@ -369,7 +356,6 @@ func TestSignalBeforeStart(t *testing.T) {
 
 // AC 9
 func TestSignalAfterStartIs206(t *testing.T) {
-	testFirst(t)
 	e := newEnv(t)
 	started := make(chan struct{})
 	e.sshd.behavior = hang(started)

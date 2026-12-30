@@ -72,7 +72,6 @@ func importNames(f *ast.File) map[string]string {
 
 // AC 4, AC 6, AC 10
 func TestSourceRules(t *testing.T) {
-	testFirst(t)
 	for name, f := range sourceFiles(t) {
 		pkgs := importNames(f)
 		for _, p := range pkgs {
@@ -127,7 +126,6 @@ func TestSourceRules(t *testing.T) {
 
 // AC 12
 func TestDockerfileStages(t *testing.T) {
-	testFirst(t)
 	b, err := os.ReadFile("../../Dockerfile")
 	if err != nil {
 		t.Fatal(err)
