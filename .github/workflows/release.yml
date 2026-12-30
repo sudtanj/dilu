@@ -99,6 +99,15 @@ jobs:
       - name: TLS through the image's curl
         run: make check-tls IMAGE=dilu-runner:ci
 
+      - name: Size budget boundary
+        run: tests/check-size.sh
+
+      - name: Tailscale binary
+        run: make check-tailscale IMAGE=dilu-runner:ci
+
+      - name: A module that does not match go.sum fails the build
+        run: make check-tailscale-sum
+
       - name: Vulnerability scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -106,6 +115,30 @@ jobs:
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+
+      - name: Package list
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: dilu-runner:ci
+          list-all-pkgs: true
+          format: json
+          output: trivy.json
+          exit-code: "0"
+
+      # Without this record the scan above cannot report a Tailscale advisory.
+      - name: Trivy records the Tailscale version
+        run: |
+          v=$(grep -oP 'tailscale\.com \Kv\S+' image/tailscale/go.mod)
+          jq -e --arg v "$v" 'any(.Results[].Packages[]?; .Name == "tailscale.com" and .Version == $v)' trivy.json
+
+      - name: govulncheck on the Tailscale binary (report only)
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        run: |
+          id=$(docker create dilu-runner:ci)
+          docker cp "$id:/usr/local/libexec/dilu/tailscaled" "$RUNNER_TEMP/tailscaled"
+          docker rm "$id"
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -mode=binary "$RUNNER_TEMP/tailscaled"
 
       - name: Docker Hub login with credentials from Bitwarden
         id: login
@@ -239,15 +272,3 @@ jobs:
       - name: Docker Hub logout
         if: always()
         run: docker logout docker.io
-
-  gosum:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: |
-          docker run --rm -v "$PWD/image/tailscale:/src" -w /src -e GOTOOLCHAIN=local \
-            golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa go mod tidy
-          for f in go.mod go.sum; do echo "BEGIN-$f"; base64 -w 100 "image/tailscale/$f"; echo "END-$f"; done

@@ -2347,11 +2347,11 @@ job() {
 }
 # wants LABEL TEXT...: every TEXT is in $blk.
 wants() {
-	local label=$1 t missing=''
+	local label=$1 t absent=''
 	shift
-	for t in "$@"; do [[ $blk == *"$t"* ]] || missing+=" [$t]"; done
-	[[ -z $missing ]]
-	code=- out="missing:$missing" ck $? "$label"
+	for t in "$@"; do [[ $blk == *"$t"* ]] || absent+=" [$t]"; done
+	[[ -z $absent ]]
+	code=- out="missing:$absent" ck $? "$label"
 }
 if [[ -r $wf ]]; then
 	job tailnet-smoke

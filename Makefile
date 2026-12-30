@@ -1,7 +1,10 @@
 IMAGE ?= dilu-runner:dev
-SHELL_FILES := bin/dilu-env bin/tail tests/run.sh tests/fake/bws tests/fake/curl tests/fake/dilu-env-cap .github/dockerhub-login.sh
+TUN_DEVICE ?= /dev/net/tun
+SHELL_FILES := bin/dilu-env bin/tail tests/run.sh tests/fake/bws tests/fake/curl tests/fake/dilu-env-cap .github/dockerhub-login.sh \
+	tests/fake/tailscale tests/fake/gh tests/check-tailscale.sh tests/check-tailscale-sum.sh \
+	tests/check-size.sh tests/check-tun.sh tests/check-main-run.sh
 
-.PHONY: lint image test check-size check-curl check-tls
+.PHONY: lint image test check-size check-curl check-tls check-tailscale check-tailscale-sum
 
 lint:
 	shellcheck $(SHELL_FILES)
@@ -15,10 +18,12 @@ test:
 		-v "$(CURDIR)/tests/fake/curl:/usr/local/libexec/dilu/curl:ro" \
 		$(if $(BODIES_DIR),-v "$(BODIES_DIR):/bodies") $(IMAGE) bash /t/run.sh
 
+# SIZE overrides the measured size, for tests/check-size.sh. .Size depends on the storage driver.
 check-size:
-	@size=$$(docker image inspect --format '{{.Size}}' $(IMAGE)); \
+	@size="$(SIZE)"; [ -n "$$size" ] || size=$$(docker image inspect --format '{{.Size}}' $(IMAGE)) || exit 1; \
 	echo "image size: $$size bytes"; \
-	test "$$size" -le 67108864 || { echo "image exceeds 64 MiB budget" >&2; exit 1; }
+	echo "storage driver: $$(docker info --format '{{.Driver}}')"; \
+	test "$$size" -le 100663296 || { echo "image exceeds 96 MiB budget" >&2; exit 1; }
 
 check-curl:
 	@out=$$(docker run --rm --entrypoint /usr/local/libexec/dilu/curl $(IMAGE) -V) || exit 1; \
@@ -32,3 +37,12 @@ check-tls:
 		--output /dev/null --write-out '%{http_code}' https://github.com); \
 	echo "https://github.com: HTTP $$code"; \
 	test "$$code" = 200 || { echo "TLS or CA bundle check failed" >&2; exit 1; }
+
+# The real Tailscale binary: userspace mode as the image's user, then TUN mode as root.
+check-tailscale:
+	docker run --rm -v "$(CURDIR)/tests:/t:ro" $(IMAGE) bash /t/check-tailscale.sh
+	docker run --rm -v "$(CURDIR)/tests:/t:ro" --user 0 --cap-add=NET_ADMIN --device=$(TUN_DEVICE) \
+		$(IMAGE) bash /t/check-tailscale.sh tun
+
+check-tailscale-sum:
+	tests/check-tailscale-sum.sh
