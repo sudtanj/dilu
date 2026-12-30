@@ -17,6 +17,6 @@ if [[ -n $driver && $out == *"$driver"* ]]; then pass "AC19: the storage driver 
 
 out=$(make -s check-size SIZE=$((cap + 1)) 2>&1)
 code=$?
-if ((code != 0)) && [[ $out == *exceeds* ]]; then pass "AC19: $((cap + 1)) bytes fails"; else fail "AC19: $((cap + 1)) bytes fails ($code: $out)"; fi
+if ((code != 0)) && [[ $out == *"$((cap + 1))"* && $out == *exceeds* ]]; then pass "AC19: $((cap + 1)) bytes fails"; else fail "AC19: $((cap + 1)) bytes fails ($code: $out)"; fi
 
 exit $((failures ? 1 : 0))
