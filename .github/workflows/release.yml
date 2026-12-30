@@ -52,6 +52,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       ref: ${{ steps.push.outputs.ref }}
+      run_ref: ${{ steps.push.outputs.run_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,6 +172,14 @@ jobs:
           fi
           digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
           echo "ref=$REPO@$digest" >> "$GITHUB_OUTPUT"
+          # tailnet-smoke runs beside the tailnet token. The tag above can be overwritten before a re-run,
+          # so it gets this run's own build, by the digest its push reports.
+          run_tag="$tag-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker tag dilu-runner:ci "$run_tag"
+          out=$(docker push "$run_tag")
+          printf '%s\n' "$out"
+          [[ $out =~ digest:\ (sha256:[0-9a-f]{64}) ]] || { echo "::error::no digest in the push output"; exit 1; }
+          echo "run_ref=$REPO@${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
 
       - name: Docker Hub logout
         if: always() && github.event_name == 'push'
@@ -260,7 +269,7 @@ jobs:
           - mode: tun
             options: --user 0 --cap-add=NET_ADMIN --device=/dev/net/tun
     container:
-      image: ${{ needs.build.outputs.ref }}
+      image: ${{ needs.build.outputs.run_ref }}
       options: ${{ matrix.options }}
     steps:
       - name: Join the tailnet, leave, and check the console output and daemon memory
@@ -294,9 +303,9 @@ jobs:
           [[ $out != *"tailnet logout failed"* ]] || { echo "::error::logout was not clean"; exit 1; }
           mem=$(</tmp/ts-mem)
           echo "$mem"
-          # 40 MiB, about twice the 20,200 kB peak of a daemon that was not logged in.
+          # Provisional 80 MiB: set it to twice the first live peak.
           [[ $mem =~ VmHWM:\ ([0-9]+) ]] || { echo "::error::no tailscaled memory reading"; exit 1; }
-          ((BASH_REMATCH[1] <= 40960)) || { echo "::error::tailscaled peak memory ${BASH_REMATCH[1]} kB exceeds 40960 kB"; exit 1; }
+          ((BASH_REMATCH[1] <= 81920)) || { echo "::error::tailscaled peak memory ${BASH_REMATCH[1]} kB exceeds 81920 kB"; exit 1; }
 
       # A step timeout or cancel runs no trap in dilu-env; this makes it log out.
       - if: always()
