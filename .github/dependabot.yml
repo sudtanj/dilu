@@ -1,7 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directory: /cmd/dilu-gcp-ssh
+    directories: [/cmd/dilu-gcp-ssh, /cmd/dilu-ssh]
     schedule:
       interval: weekly
     groups:

@@ -238,6 +238,16 @@ jobs:
           printf '%s\n' "$out"
           [[ $code == 200 && $out == *'error[usage]'* ]] || { echo "::error::dilu-gcp-ssh exited $code, want 200 with an error[usage] line"; exit 1; }
 
+      - name: dilu-ssh starts and rejects a missing configuration
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          set +e
+          out=$(dilu-ssh 2>&1)
+          code=$?
+          set -e
+          printf '%s\n' "$out"
+          [[ $code == 200 && $out == *'error[usage]'* ]] || { echo "::error::dilu-ssh exited $code, want 200 with an error[usage] line"; exit 1; }
+
       - name: Assert logs were shipped
         shell: bash --noprofile --norc -euo pipefail {0}
         env:

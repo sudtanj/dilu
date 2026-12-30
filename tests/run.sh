@@ -1674,8 +1674,6 @@ ck $? "gcp-ssh under dilu-env: exit 200 passes through"
 
 
 # --- dilu-ssh: usage errors before any network use (docs/plans/dilu-ssh AC 3, 4, 5, 7, 12) ---
-# test-first: set to 0, then drop this and its two guards, when dilu-ssh is in the image and the workflow.
-ssh_test_first=1
 ssh_pin="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" # no host has this key
 ssh_args=(--host 192.0.2.7 --user placeholder-user --command true)
 ssh_secret=placeholder-pass-7c1
@@ -1693,42 +1691,38 @@ ssh_usage() {
 	[[ $code == 200 && $out == 'dilu-ssh: error[usage]: '*"$1"* && $out != *192.0.2.7* && $out != *placeholder-user* && $out != *"$ssh_secret"* && $out != *proxy.invalid* ]]
 }
 
-if ((ssh_test_first)); then
-	printf 'skip dilu-ssh usage checks (test-first)\n'
-else
-	dssh --
-	ssh_usage --host
-	ck $? "dilu-ssh usage: no arguments exits 200 and names --host"
+dssh --
+ssh_usage --host
+ck $? "dilu-ssh usage: no arguments exits 200 and names --host"
 
-	dssh -- "${ssh_args[@]}"
-	ssh_usage DILU_SSH_PASSWORD
-	ck $? "dilu-ssh usage: unset DILU_SSH_PASSWORD exits 200, names it, prints no value"
+dssh -- "${ssh_args[@]}"
+ssh_usage DILU_SSH_PASSWORD
+ck $? "dilu-ssh usage: unset DILU_SSH_PASSWORD exits 200, names it, prints no value"
 
-	dssh "DILU_SSH_PASSWORD=$ssh_secret" -- "${ssh_args[@]}"
-	ssh_usage DILU_SSH_HOST_KEY
-	ck $? "dilu-ssh usage: unset DILU_SSH_HOST_KEY exits 200, names it, prints no value"
+dssh "DILU_SSH_PASSWORD=$ssh_secret" -- "${ssh_args[@]}"
+ssh_usage DILU_SSH_HOST_KEY
+ck $? "dilu-ssh usage: unset DILU_SSH_HOST_KEY exits 200, names it, prints no value"
 
-	dssh "DILU_SSH_PASSWORD=$ssh_secret" "DILU_SSH_HOST_KEY=$ssh_pin" ALL_PROXY=http://proxy.invalid:3128 -- "${ssh_args[@]}"
-	ssh_usage ALL_PROXY
-	ck $? "dilu-ssh usage: a job's own HTTP ALL_PROXY exits 200 and names it"
+dssh "DILU_SSH_PASSWORD=$ssh_secret" "DILU_SSH_HOST_KEY=$ssh_pin" ALL_PROXY=http://proxy.invalid:3128 -- "${ssh_args[@]}"
+ssh_usage ALL_PROXY
+ck $? "dilu-ssh usage: a job's own HTTP ALL_PROXY exits 200 and names it"
 
-	dssh "DILU_SSH_PASSWORD=$ssh_secret" "DILU_SSH_HOST_KEY=$ssh_pin" -- "${ssh_args[@]}" --password "$ssh_secret"
-	ssh_usage ''
-	ck $? "dilu-ssh usage: there is no --password flag and its value is not echoed"
+dssh "DILU_SSH_PASSWORD=$ssh_secret" "DILU_SSH_HOST_KEY=$ssh_pin" -- "${ssh_args[@]}" --password "$ssh_secret"
+ssh_usage ''
+ck $? "dilu-ssh usage: there is no --password flag and its value is not echoed"
 
-	run_env "${base[@]}" -- dilu-ssh
-	[[ $code == 200 && $out == *'error[usage]'* ]]
-	ck $? "dilu-ssh under dilu-env: exit 200 passes through"
+run_env "${base[@]}" -- dilu-ssh
+[[ $code == 200 && $out == *'error[usage]'* ]]
+ck $? "dilu-ssh under dilu-env: exit 200 passes through"
 
-	# The spec's step in proxy mode: Bitwarden names mapped to DILU_SSH_*, dilu-env's own ALL_PROXY. The fake
-	# daemon serves no SOCKS5, so a 203 shows dilu-ssh accepted everything the step handed it. Takes 30 s.
-	# The pin is a step variable because the fake Bitwarden cannot hold a value with a space.
-	sec="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY HOST_SSH_USER=placeholder-user HOST_SSH_PASSWORD=$ssh_secret HOST_TAILSCALE_IP=192.0.2.7" \
-		ts_run "SSH_PIN=$ssh_pin" -- bash -c 'DILU_SSH_PASSWORD=$HOST_SSH_PASSWORD DILU_SSH_HOST_KEY=$SSH_PIN \
-			dilu-ssh --host "$HOST_TAILSCALE_IP" --port "${HOST_SSH_PORT:-22}" --user "$HOST_SSH_USER" --command "bash -s" </dev/null'
-	[[ $code == 203 && $out == "$tsline"$'\n''dilu-ssh: error[tunnel]: '* && $out != *"$ssh_secret"* && $out != *192.0.2.7* ]] && no_ts_proc
-	ck $? "dilu-ssh: the spec's proxy-mode step reaches the connect stage"
-fi
+# The spec's step in proxy mode: Bitwarden names mapped to DILU_SSH_*, dilu-env's own ALL_PROXY. The fake
+# daemon serves no SOCKS5, so a 203 shows dilu-ssh accepted everything the step handed it. Takes 30 s.
+# The pin is a step variable because the fake Bitwarden cannot hold a value with a space.
+sec="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY HOST_SSH_USER=placeholder-user HOST_SSH_PASSWORD=$ssh_secret HOST_TAILSCALE_IP=192.0.2.7" \
+	ts_run "SSH_PIN=$ssh_pin" -- bash -c 'DILU_SSH_PASSWORD=$HOST_SSH_PASSWORD DILU_SSH_HOST_KEY=$SSH_PIN \
+		dilu-ssh --host "$HOST_TAILSCALE_IP" --port "${HOST_SSH_PORT:-22}" --user "$HOST_SSH_USER" --command "bash -s" </dev/null'
+[[ $code == 203 && $out == "$tsline"$'\n''dilu-ssh: error[tunnel]: '* && $out != *"$ssh_secret"* && $out != *192.0.2.7* ]] && no_ts_proc
+ck $? "dilu-ssh: the spec's proxy-mode step reaches the connect stage"
 
 # --- Tailnet ---
 ts_control
@@ -2526,20 +2520,16 @@ if [[ -r $wf ]]; then
 	wants "ts-AC19, AC20: build runs the host checks" 'make check-tailscale-sum' \
 		'tests/check-size.sh' 'tests/check-tun.sh'
 
-	if ((ssh_test_first)); then
-		printf 'skip dilu-ssh workflow checks (test-first)\n'
-	else
-		job gocheck
-		wants "dilu-ssh AC12: gocheck runs govulncheck for dilu-ssh" \
-			$'- name: govulncheck (dilu-ssh)\n        working-directory: cmd/dilu-ssh\n        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...'
-		wants "dilu-ssh AC12: gocheck runs the race detector for dilu-ssh" \
-			$'- name: Tests with the race detector (dilu-ssh)\n        working-directory: cmd/dilu-ssh\n        run: go test -race -count=1 ./...'
-		wants "dilu-ssh AC12: gocheck caches both modules" 'cmd/dilu-gcp-ssh/go.sum' 'cmd/dilu-ssh/go.sum'
-		job smoke
-		wants "dilu-ssh AC12: smoke runs dilu-ssh without configuration" \
-			'- name: dilu-ssh starts and rejects a missing configuration' 'out=$(dilu-ssh 2>&1)' \
-			'[[ $code == 200 && $out == *'\''error[usage]'\''* ]] || { echo "::error::dilu-ssh exited'
-	fi
+	job gocheck
+	wants "dilu-ssh AC12: gocheck runs govulncheck for dilu-ssh" \
+		$'- name: govulncheck (dilu-ssh)\n        working-directory: cmd/dilu-ssh\n        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...'
+	wants "dilu-ssh AC12: gocheck runs the race detector for dilu-ssh" \
+		$'- name: Tests with the race detector (dilu-ssh)\n        working-directory: cmd/dilu-ssh\n        run: go test -race -count=1 ./...'
+	wants "dilu-ssh AC12: gocheck caches both modules" 'cmd/dilu-gcp-ssh/go.sum' 'cmd/dilu-ssh/go.sum'
+	job smoke
+	wants "dilu-ssh AC12: smoke runs dilu-ssh without configuration" \
+		'- name: dilu-ssh starts and rejects a missing configuration' 'out=$(dilu-ssh 2>&1)' \
+		'[[ $code == 200 && $out == *'\''error[usage]'\''* ]] || { echo "::error::dilu-ssh exited'
 else
 	fail "ts-AC21: $wf is not mounted in the test container"
 fi
