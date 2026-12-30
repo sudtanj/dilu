@@ -1,6 +1,6 @@
 # Join the tailnet for one dilu-env step
 
-Status: spec, 2026-12-30, with the security and devops assessments folded in. Nothing was built or run. Scope: `bin/dilu-env`, `Dockerfile`, `image/tailscale/`, `Makefile`, `tests/`, `.github/`, `README.md`, `.specify/memory/constitution.md`; a follow-up in the infrastructure repo.
+Status: spec, 2026-12-30, with the security and devops assessments and the critic review folded in. Nothing was built or run. Scope: `bin/dilu-env`, `Dockerfile`, `image/tailscale/`, `Makefile`, `tests/`, `.github/`, `README.md`, `.specify/memory/constitution.md`; a follow-up in the infrastructure repo.
 
 ## Who it is for
 
@@ -14,26 +14,26 @@ The owner asked for this on 2026-12-30: "just connect to my tailnet and let the 
 
 ## Announcement
 
-A dilu-runner step that loads `TAILSCALE_CI_OAUTH_SECRET` from Bitwarden is on your tailnet while its command runs. `dilu-env` joins as a throwaway `tag:ci` device, runs your command, and logs out when the command ends or fails. A cancelled GitHub job needs the cleanup step under Leave. With TUN enabled on the job container, any tool can open 100.x addresses. Without it, tools that honor proxy variables can. If the join fails, your command does not run.
+A dilu-runner step that loads `TAILSCALE_CI_OAUTH_SECRET` from Bitwarden is on your tailnet while its command runs. `dilu-env` joins as a throwaway `tag:ci` device, runs your command, and logs out when the command ends or fails. A cancelled GitHub job needs the cleanup step under Leave. To reach tailnet IPs, enable TUN on the job container: then any tool can open 100.x addresses. Without TUN the step falls back to a proxy that only tools honoring proxy variables use. If the join fails, your command does not run.
 
 ```yaml
 environment: tailnet   # job level; holds the dedicated machine-account token
 steps:
   - shell: dilu-env bash --noprofile --norc -euo pipefail {0}
     env:
-      BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+      BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}
       DILU_KEYS: "TAILSCALE_CI_OAUTH_SECRET DB_HOST DB_PASSWORD"
     run: ./migrate.sh   # DB_HOST holds a 100.x address
 ```
 
 ## Read this first: the image has no network client
 
-`dilu-runner` has no `curl`, `ssh`, `nc` or `psql`, its bash has no `/dev/tcp`, and `dilu-gcp-ssh` ignores proxy variables and only speaks IAP. "The job's own tools" therefore means tools the consumer brings: a binary or script in the checked-out repo, or a runtime the CI vendor mounts into the container. This feature adds reachability and no client. The owner excluded SSH and HTTP helpers, so the first consumer must name its tool before this is built.
+`dilu-runner` has no `curl`, `ssh`, `nc` or `psql`, its bash has no `/dev/tcp`, and `dilu-gcp-ssh` ignores proxy variables and only speaks IAP. "The job's own tools" therefore means tools the consumer brings: a binary or script in the checked-out repo, or a runtime the CI vendor mounts into the container. This feature adds reachability and no client. The owner excluded SSH and HTTP helpers. No first consumer tool is named yet, and the dilu image is built without one. The consumer pull request in the infrastructure repo does not merge until it names the job, the tool and the mode.
 
 ## Smallest version worth shipping
 
 - One fixed secret key, one fixed tag, join and leave around one `dilu-env` command.
-- TUN mode when usable, otherwise a loopback SOCKS5/HTTP proxy.
+- TUN mode when usable (the documented default for reaching raw tailnet IPs), otherwise a loopback SOCKS5/HTTP proxy as the fallback.
 - No new flags, variables or settings.
 
 ## Behaviour
@@ -73,7 +73,7 @@ All code that ran earlier in the same job is trusted with the key. A process of 
 
 TUN mode is used when all three hold: `/dev/net/tun` exists, this process can open it read-write, and its effective capabilities include `CAP_NET_ADMIN`. No job variable changes the choice. If TUN mode was chosen and the join fails, the step fails; it does not fall back. The security assessment recommended userspace mode only. The owner keeps TUN because it gives transparent access to tailnet addresses; the separate-job rule above is the compensation.
 
-The image runs as uid 65532, and `--cap-add` alone does not give a non-root process an effective capability. A GitHub Actions job enables TUN with:
+TUN is the documented default for a consumer that reaches raw tailnet IPs, because a tool that ignores proxy variables works under TUN without changes. Proxy mode is the fallback for jobs that cannot run as root. The image runs as uid 65532, and `--cap-add` alone does not give a non-root process an effective capability. A GitHub Actions job enables TUN with:
 
 ```yaml
 container:
@@ -104,26 +104,27 @@ In both modes the whole network namespace of the job can reach the tailnet while
 
 On every exit after `tailscaled` started (success, command failure, join failure, `INT`, `TERM`, `HUP`), `dilu-env` runs `tailscale logout`, capped at 10 seconds, then stops `tailscaled` and waits for it. A signal is passed to the command. A logout failure prints one warning and does not change the exit code.
 
-A watchdog subshell covers `dilu-env` dying without its traps (`SIGKILL`, `kill -9 $PPID` from the command): it reads a pipe whose write end only `dilu-env` holds, and on end of file runs logout and kills the daemon.
+One watchdog subshell owns the daemon: it starts it, joins, reports the result to `dilu-env`, and then reads a pipe whose write end only `dilu-env` holds. On end of file it logs out, kills the daemon and prints any warning. `dilu-env` leaves by closing that end and waiting. So the same path covers a normal exit, a signal and `dilu-env` dying without its traps (`SIGKILL`, `kill -9 $PPID` from the command).
 
-Signals cover only what reaches the process. GitHub starts container-job steps with `docker exec`, which does not forward `INT` or `TERM`, so a cancelled job runs no trap: the command keeps running, still joined, through later `always()` steps until the container is removed. A consumer adds this step directly after each joined step:
+Signals cover only what reaches the process. GitHub starts container-job steps with `docker exec`, which does not forward `INT` or `TERM`, so a cancelled job, or a step that hits `timeout-minutes`, is expected to run no trap: the command keeps running, still joined, through later `always()` steps until the container is removed. A consumer adds this step directly after each joined step. It uses `always()` because a step timeout marks the step failed, not cancelled. After a normal exit no process matches and it returns at once:
 
 ```yaml
-- if: cancelled()
+- if: always()
   shell: bash --noprofile --norc {0}
   run: |
+    n=0
     for f in /proc/[0-9]*/cmdline; do
       mapfile -d '' a 2>/dev/null <"$f" || continue
-      if [[ " ${a[*]} " == *"/dilu-env --dilu-run "* ]]; then p=${f%/cmdline}; kill -TERM "${p#/proc/}"; fi
+      if [[ " ${a[*]} " == *"/dilu-env --dilu-run "* ]]; then p=${f%/cmdline}; kill -TERM "${p#/proc/}" && n=1; fi
     done
-    read -r -t 15 <> <(:) || true
+    if ((n)); then read -r -t 15 <> <(:) || true; fi
 ```
 
 This step is untested until AC 22. A destroyed runner skips all cleanup; Tailscale removes ephemeral devices after they go offline, typically in 30 to 60 minutes.
 
 ### Logs
 
-`dilu-env` prints only its own fixed lines about the tailnet: `dilu-env: tailnet joined (tun)` or `(proxy)`, `dilu-env: tailnet join failed: <reason>`, and warnings. `<reason>` is one of `daemon did not start`, `timeout`, `tailscale up exit N`. With Loki shipping on, the same lines also go to the `job="dilu"` stream. Output of `tailscale` and `tailscaled` is discarded.
+`dilu-env` prints only its own fixed lines about the tailnet: `dilu-env: tailnet joined (tun)` or `(proxy)`, `dilu-env: tailnet join failed: <reason>`, and warnings. `<reason>` is one of `daemon did not start`, `timeout`, `tailscale up exit N`. With Loki shipping on, the same lines also go to the `job="dilu"` stream. Output of `tailscale` and `tailscaled` is discarded, so a revoked secret, a missing tag, Tailnet Lock and an outage all read `tailscale up exit 1`; the README lists what to check.
 
 In a joined step the masker also replaces, in the command's output, on the console and in Loki: any `*.ts.net` name, any address in `100.64.0.0/10` and any address in `fd7a:115c:a1e0::/48`. The command can still run `tailscale status` and print device short names and login emails, which are not masked. So a joined step in a public repo keeps Loki shipping on, and no workflow text holds a tailnet literal: GitHub prints `run:` and `env:` before `dilu-env` starts.
 
@@ -155,39 +156,41 @@ Criteria 1 to 17 and 23 to 26 are checks in `tests/run.sh`, run by `make test` w
 14. WHEN the step joins in userspace mode THE SYSTEM SHALL set the proxy variables in the table for the command only: absent from `tailscale`, `tailscaled` and the Loki curl. An existing `NO_PROXY` value SHALL be kept, and an existing proxy variable SHALL produce one warning.
 15. WHEN two `dilu-env` commands that join run at the same time THE SYSTEM SHALL give each its own socket and proxy port, trying up to 5 ports, and SHALL exit 69 for the one that finds none free. One ending SHALL not log out the other.
 16. WHEN a secret or job variable tries to set the daemon path, socket, port or mode THE SYSTEM SHALL ignore it.
-17. WHEN `make test` also runs the image with `--user 0 --cap-add=NET_ADMIN --device=/dev/net/tun` THE SYSTEM SHALL choose TUN mode and set no proxy variable; as uid 65532 with the device present and no capability it SHALL choose userspace mode. WHEN `tailscale up` fails in TUN mode THE SYSTEM SHALL exit 69 without a userspace attempt. WHEN the host has no `/dev/net/tun` THE SYSTEM SHALL fail `make test` if `CI=true` and skip these runs otherwise.
+17. WHEN `make test` also runs the image with `--user 0 --cap-add=NET_ADMIN --device=$(TUN_DEVICE)` (default `/dev/net/tun`) THE SYSTEM SHALL choose TUN mode and set no proxy variable; as uid 65532 with the device present and no capability it SHALL choose userspace mode. WHEN `tailscale up` fails in TUN mode THE SYSTEM SHALL exit 69 without a userspace attempt. WHEN the host has no file at `TUN_DEVICE` THE SYSTEM SHALL fail `make test` if `CI=true` and skip these runs otherwise; a test points `TUN_DEVICE` at a missing path and expects the failure.
 
 Image and live checks:
 
 18. WHEN CI runs a new `make check-tailscale` on the built image THE SYSTEM SHALL show that the real binary starts in userspace mode without credentials, accepts every `tailscaled` and `tailscale up` flag named here, listens on the proxy port, and serves a proxied request to a public HTTPS site.
 19. WHEN the image is 100,663,296 bytes or smaller THE SYSTEM SHALL pass `make check-size`, and WHEN it is one byte larger it SHALL fail. `check-size` SHALL print the Docker storage driver.
 20. WHEN the Tailscale module does not match `go.sum` THE SYSTEM SHALL fail the image build.
-21. WHEN the release workflow runs on a push to `main` or a `v*` tag THE SYSTEM SHALL, in a job bound to the `tailnet` environment, load only `TAILSCALE_CI_OAUTH_SECRET`, join the real tailnet in userspace mode, leave without a warning, print no `.ts.net` name or tailnet address, and fail if the daemon's peak memory exceeds the ceiling. WHEN it runs on `main` it SHALL also join in TUN mode in a second job and see `(tun)`. A failed userspace join SHALL block the version tag. Pull request runs SHALL not join. A test in `tests/` checks this workflow text.
-22. WHEN the owner runs the first consumer job from `main` once in each mode THE SYSTEM SHALL connect to the granted host:port and be refused on a port that is not granted; and WHEN the owner cancels one run by hand THE SYSTEM SHALL leave no `tag:ci` device in the admin console. This is the one manual release check. The plan records pass or fail only, with no host, address or port.
+21. WHEN the release workflow runs on a push to `main` THE SYSTEM SHALL, in a `tailnet-smoke` job bound to the `tailnet` environment with a two-entry matrix (proxy, tun), load only `TAILSCALE_CI_OAUTH_SECRET`, join the real tailnet in that mode, leave without a warning, print no `.ts.net` name or tailnet address, and fail if the daemon's peak memory exceeds the ceiling. The ceiling is about twice the `VmHWM` that step 1 of the plan measures after proxied requests. Pull request and tag runs SHALL not join. A test in `tests/` checks this workflow text.
+22. WHEN the owner runs the first consumer job from `main` once in each mode THE SYSTEM SHALL connect to the granted host:port and be refused on a port that is not granted; and WHEN the owner cancels one run by hand, and lets another hit its step `timeout-minutes`, THE SYSTEM SHALL leave no command running and no `tag:ci` device in the admin console. This is the one manual release check. The plan records pass or fail only, with no host, address or port.
 23. WHEN `dilu-env` is killed with `SIGKILL` after `tailscaled` started THE SYSTEM SHALL run logout and stop `tailscaled` within 15 seconds.
 24. WHEN Loki shipping is on THE SYSTEM SHALL send the join lines, including a join failure, to the `job="dilu"` stream.
-25. WHEN a joined step's command prints an address in `100.64.0.0/10` or `fd7a:115c:a1e0::/48` THE SYSTEM SHALL replace it with `***`; addresses outside those ranges SHALL stay unchanged.
+25. WHEN a joined step's command prints an address in `100.64.0.0/10` or `fd7a:115c:a1e0::/48` THE SYSTEM SHALL replace it with `***`; addresses outside those ranges SHALL stay unchanged. A 128 KiB line full of such addresses SHALL be masked, with no address left, within 5 seconds.
 26. WHEN a joined step's command is a builtin that lists shell variables THE SYSTEM SHALL show it no copy of the key, and the key SHALL not appear in any `::add-mask::` line.
 27. WHEN CI builds the image THE SYSTEM SHALL fail unless Trivy's package list holds `tailscale.com` at the version in `image/tailscale/go.mod`.
+28. WHEN the release workflow runs on a `v*` tag THE SYSTEM SHALL tag the version only if the `main` push run for the same commit succeeded, including both `tailnet-smoke` matrix entries, read with `gh api` and `actions: read`; otherwise the `tag` job SHALL fail.
 
 ## Documentation and constitution changes
 
-- `README.md`: a Tailscale section with the step example, the `options:` line and its root trade-off, the `(tun)` check, the proxy limits, the client-tool gap, the separate-job rule, the cancel cleanup step, the consumer guard below, the revocation runbook, the rollback order and the new size.
-- `.specify/memory/constitution.md` (3.0.0, because a MUST NOT is relaxed): 96 MiB cap; `tailscaled` allowed for the length of one `dilu-env` step; the key is never exported; the final image gains the Tailscale binary and a second Go program; a second token is stored in GitHub, as an environment secret.
+- `README.md`: a Tailscale section with the step example, the `options:` line and its root trade-off, the `(tun)` check, the proxy limits, the client-tool gap, the separate-job rule, the cancel cleanup step, the consumer guard below, the revocation runbook, the rollback order, the new size, a troubleshooting list for `tailscale up exit 1` and the manual bump for indirect Go modules.
+- `.specify/memory/constitution.md` (3.0.0, because a MUST NOT is relaxed): 96 MiB cap; `tailscaled` allowed for the length of one `dilu-env` step; the key is never exported; the final image gains the Tailscale binary and a second Go program; a second token is stored in GitHub, as an environment secret; AC 8, AC 10 and the live release gate rely on network and wall-clock timing, which principle VI otherwise bans.
 
 ## Consumer guard (infrastructure repo follow-up)
 
-`dilu-env` cannot see what triggered the job. A joined job (one that names the key, or declares the `tailnet` environment) must:
+`dilu-env` cannot see what triggered the job. A joined job (one that names the key or `TAILNET_BWS_ACCESS_TOKEN`, or declares the `tailnet` environment) must:
 
 - carry `if: github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)`;
 - declare `environment: tailnet`;
+- set `BWS_ACCESS_TOKEN` on its joined steps from `secrets.TAILNET_BWS_ACCESS_TOKEN`, a name no other job reads;
 - not run on a `self-hosted` runner;
 - list its keys in `DILU_KEYS` on every `dilu-env` step (empty or absent is rejected);
-- hold only an optional SHA-pinned checkout, its `dilu-env` steps and their cancel cleanup steps, with no dependency install in any of them.
+- hold only an optional SHA-pinned checkout, its `dilu-env` steps and their cleanup steps, with no dependency install in any of them. The check for install commands matches a short word list (`npm`, `pip` and the like); it is a reminder, not a control, since `uvx`, `docker`, `go run` and others pass it.
 
 A TUN step runs in its own job under the same rule. In a public repo a joined step keeps Loki shipping on. The repository of the self-hosted runner is never given the dedicated account's token.
 
-Add these as a constitution rule in the infrastructure repo, with `tests/repo.sh` checks. The guard is a second layer: a branch can edit its own workflow and test. The control that holds is the environment's branch policy.
+Add these as a constitution rule in the infrastructure repo, with `tests/repo.sh` checks. That repo's principle II and its test allow only a `BWS_ACCESS_TOKEN` secret today, so both are amended to admit `TAILNET_BWS_ACCESS_TOKEN` in joined jobs. The guard is a second layer: a branch can edit its own workflow and test. The control that holds is the environment's branch policy.
 
 ## Owner setup (before the dilu pull request merges, or AC 21 fails)
 
@@ -209,8 +212,8 @@ Add these as a constitution rule in the infrastructure repo, with `tests/repo.sh
 3. Remove or narrow every rule whose source is `*`, including the default allow-all. Grants add up, so one such rule gives `tag:ci` everything it covers. Grant `tag:ci` no `autogroup:internet`, and let nothing connect to it. Add policy `tests` that deny `tag:ci` ports 22 and 6768 on the VM.
 4. Create an OAuth client with only the `auth_keys` write scope and the tag `tag:ci`. Copy the secret; it starts with `tskey-client-`. Do not reuse the VM's `TAILSCALE_OAUTH_CLIENT_SECRET`.
 5. In Bitwarden Secrets Manager, create a new project and a new machine account for it. Add the secret there as `TAILSCALE_CI_OAUTH_SECRET`. No existing machine account may read that project. Never add the key to the project that holds `DOCKERHUB_TOKEN`. Give the new account read access to the other projects a joined job needs, including the Loki keys.
-6. In GitHub, create the environment `tailnet` and store the new account's token there as `BWS_ACCESS_TOKEN`, never as a repository secret. In dilu, the deployment policy allows branch `main` and tags `v*`, and a tag ruleset lets only you create `v*` tags. In a consumer repo, the policy allows `main` only. Before `development-private` gets a token, check that its GitHub plan enforces environment branch policies.
-7. Protect dilu `main`.
+6. In GitHub, create the environment `tailnet` and store the new account's token there as `TAILNET_BWS_ACCESS_TOKEN`, never as a repository secret. In dilu and in every consumer repo the deployment policy allows branch `main` only. Create the environment before the merge: GitHub creates a referenced but missing environment with no protection. Before `development-private` gets a token, check that its GitHub plan enforces environment branch policies.
+7. Protect dilu `main`. Then list the policy and check that `main` is its only entry: `gh api repos/sudtanj/dilu/environments/tailnet/deployment-branch-policies`.
 8. If Tailnet Lock is on, new CI devices are not signed and the join will fail. This spec does not handle it.
 
 ### Revoking access
@@ -258,11 +261,12 @@ Hypothesis: a `dilu-runner` job can reach a granted tailnet service without a VM
 
 ## Risks
 
-- **No client tool.** The feature can ship and still be unusable for the first real job. Name the job and its tool before building.
+- **No client tool.** The feature can ship and still be unusable for the first real job. The image is built first; the consumer pull request names the job, tool and mode before it merges.
 - **Userspace mode reaches less than it seems.** Many tools ignore proxy variables. TUN fixes that and costs a root job container.
-- **TUN is untested.** `--netfilter-mode=off` in a GitHub job container, with routes set over netlink, has not been tried. The source suggests it works. The TUN smoke job on `main` is the first real test; if it fails, the fallback is proxy mode only.
+- **TUN is untested.** `--netfilter-mode=off` in a GitHub job container, with routes set over netlink, has not been tried. The source suggests it works. The `tun` smoke entry on `main`, after merge, is the first real test, because pull request CI only sees fakes and a bogus key. If it fails, the fallback is proxy mode only.
 - **Code in the job can take the key.** The separate-job rule narrows this and does not remove it.
-- **Cancel.** A job cancel is cleaned up only by the `if: cancelled()` step, which is untested until AC 22.
+- **Cancel and step timeout.** Both are cleaned up only by the `if: always()` step, which is untested until AC 22.
+- **Owner rights bypass the gate.** An agent or token with owner rights can change the environment policy or push to protected `main`.
 - **Size and build.** The combined build may not fit or may drop a needed feature. Spike the build before the rest. The bigger image also pulls slower on every job, including the ones that never join.
 - **Long-lived credential.** The OAuth secret can create `tag:ci` devices until revoked. The ACL limits what they reach.
 - **Upkeep.** Tailscale releases often. Dependabot proposes bumps, and a fixable critical Trivy finding blocks all dilu releases.
