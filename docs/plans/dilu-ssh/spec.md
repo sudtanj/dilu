@@ -1,6 +1,6 @@
 # dilu-ssh: run a command over SSH on a tailnet host
 
-Status: spec, 2026-12-30, with the devops and security assessments folded in (see `plan.md`, Assessments). Nothing was built or run. Based on the tailnet join in `docs/plans/tailscale/spec.md`.
+Status: spec, 2026-12-30, with the devops, security and critic reviews folded in (see `plan.md`, Assessments). Nothing was built or run. Based on the tailnet join in `docs/plans/tailscale/spec.md`.
 
 ## Problem
 
@@ -31,6 +31,9 @@ jobs:
     timeout-minutes: 10
     container:
       image: docker.io/sudtanj/dilu-runner@sha256:<digest>
+      # Proxy mode: actions/checkout writes the workspace as the runner user, and the image runs as 65532.
+      options: --user 1001
+      # TUN mode instead: --user 0 --cap-add=NET_ADMIN --device=/dev/net/tun
     steps:
       - uses: actions/checkout@<commit-sha>
       - shell: dilu-env bash --noprofile --norc -euo pipefail {0}
@@ -53,15 +56,15 @@ The owner gets the pin from the host's console or an already trusted session wit
 
 1. With a correct password and pin, `dilu-ssh` runs `--command` as one SSH `exec` request without a PTY, byte for byte. A remote status of 0 to 199 is the exit code. A nonzero status prints `dilu-ssh: remote exit N`. A status of 200 to 255 prints that line and exits 205.
 2. Stdin reaches the command unchanged, including NUL bytes and input of 5 MiB. Stdout and stderr stay separate. A command that exits before stdin ends does not hang the tool.
-3. `--host`, `--user` and `--command` are required and non-empty; `--port` defaults to 22 and must be 1 to 65535. Each flag may appear once. `--host` must be an IPv4 or IPv6 address without a zone. `DILU_SSH_PASSWORD` must be non-empty. Any violation exits 200 before any network use, and the line names the flag or variable.
+3. `--host`, `--user` and `--command` are required and non-empty; `--port` defaults to 22 and must be 1 to 65535. Each flag may appear once. Surrounding whitespace is trimmed from `--host` and `--port`. `--host` must be an IPv4 or IPv6 address without a zone. `--user` holds no carriage return or newline. The password is not trimmed or changed. `DILU_SSH_PASSWORD` must be non-empty. Any violation exits 200 before any network use, and the line names the flag or variable.
 4. There is no password flag. The password appears in no argv, no line `dilu-ssh` prints, and no file. The binary starts no process (`os/exec` is banned by test).
 5. `DILU_SSH_HOST_KEY` is required. It exits 200 before dialing when it is unset, empty, still holds a newline after trimming, does not parse as one public key, has options (a `known_hosts` line) or is a certificate.
 6. Only the pinned key is accepted. A server with another key, or no key of the pinned type, exits 202 before the password is sent.
 7. With `ALL_PROXY` set to `socks5://` or `socks5h://` on a loopback address with a port, the connection goes through that proxy. Any other non-empty `ALL_PROXY` exits 200.
-8. A wrong password exits 201 after one authentication attempt. No failure is retried.
+8. A wrong password, or a server that offers only `keyboard-interactive`, exits 201 after at most one password attempt. A server that disconnects over authentication failures exits 204. Only the TCP or SOCKS5 connect is retried; nothing from the SSH handshake on is.
 9. Exit codes for the tool's own failures: 200 usage, 201 auth, 202 hostkey, 203 tunnel (TCP or proxy connect failed), 204 ssh (handshake, session or exec failed before the command ran), 205 status (no exit status, or 200 and above), 206 lost (connection dropped, stdin read error or signal after the command started), 207 internal. A signal before the command starts exits 128+N.
 10. Every failure prints a `dilu-ssh: error[CLASS]: DETAIL` line where DETAIL is a constant. No line `dilu-ssh` prints holds an argument, the host, port, user, password, host key, a Go error string, the server's banner or its exit message. The flag package's output is discarded.
-11. Time limits: connect 10 s (so a host that is off fails with 203 within seconds), SSH handshake with authentication 15 s, session setup and exec 15 s, keepalive every 30 s with 15 s for the reply. The command itself has no limit.
+11. Time limits: each connect attempt 10 s, retried after a 2 s pause for at most 30 s in total (a new ephemeral node may not be in the peer's netmap yet; a host that is off fails with 203 within 30 s), SSH handshake with authentication 15 s, session setup and exec 15 s, keepalive every 30 s with 15 s for the reply. The command itself has no limit.
 12. The image holds `dilu-ssh`, stays at or under 96 MiB, and its build runs `gofmt`, `go vet` and `go test` for it. The release workflow runs `govulncheck` and `go test -race` for it, the smoke job runs it once without configuration, and `make check-tailscale` runs it through the real `tailscaled` SOCKS5 port.
 
 ## Edge cases
@@ -70,8 +73,9 @@ The owner gets the pin from the host's console or an already trusted session wit
 |---|---|
 | Password with spaces, quotes, `$`, Unicode or a trailing newline | Sent as the exact bytes of the variable |
 | `HOST_SSH_PORT` absent | The caller passes `${HOST_SSH_PORT:-22}`; `--port ""` exits 200 |
-| Server offers only `keyboard-interactive` | Exits 201. Not supported |
-| Tailscale SSH serves port 22 on the target | It logs in without using the password, under tailnet ACLs, and presents its own host key, which the pin must match |
+| Server offers only `keyboard-interactive` | Exits 201. Not supported; the host needs `PasswordAuthentication yes` |
+| Tailscale SSH is on for the target | Not supported: it takes over port 22 on the tailnet address and needs an `ssh` rule for `tag:ci`, which the README forbids. The owner turns it off on that host or runs `sshd` on another port. No `ssh` rule is added |
+| User name of 4 characters or more that appears in tool lines, such as `dilu` or `root` | `dilu-env` masks it everywhere, including inside `dilu-ssh:`. Use a distinctive name |
 | Host reinstalled or its key rotated | 202 until the owner stores the new pin |
 | Step joined in proxy mode, `--host` is no tailnet peer | `tailscaled` dials it over the runner's network. Whoever answers lacks the pinned key, so the password is not sent |
 | Job sets its own `ALL_PROXY` in TUN mode | Exits 200 (AC 7) |
@@ -82,9 +86,9 @@ The owner gets the pin from the host's console or an already trusted session wit
 
 ## Result contract for monitoring
 
-A run is a result when it exits 0 to 199, prints no `dilu-ssh: error[` or `dilu-ssh: interrupted` line and was not signalled. Exit 200 to 207, `dilu-env`'s own 64, 65, 69 and 70, a signal, or a run that never happened all mean unknown.
+A run is a result only when it exits 0 to 63 and prints no `dilu-ssh: error[` or `dilu-ssh: interrupted` line. Every other outcome is unknown, including 127 and 128+N, the codes of `dilu-env` and `dilu-ssh`, and a run that never happened.
 
-A remote script can also exit 64 to 70. A nonzero remote status always comes with `dilu-ssh: remote exit N`, and a `dilu-env` failure to load or join comes with a `dilu-env:` line and no remote status. With Loki shipping on, those lines are only in Loki, so a health script should exit with 0 to 63.
+A health script therefore exits with 0 to 63. With Loki shipping on, the tool's lines are only in Loki, and the range alone excludes `dilu-env`'s 64 to 70 and the tool's 200 to 207. A failure in the step's own shell before `dilu-ssh` runs can also exit in that range.
 
 ## Out of scope
 
