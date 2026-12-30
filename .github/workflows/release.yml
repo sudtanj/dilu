@@ -239,3 +239,15 @@ jobs:
       - name: Docker Hub logout
         if: always()
         run: docker logout docker.io
+
+  gosum:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          docker run --rm -v "$PWD/image/tailscale:/src" -w /src -e GOTOOLCHAIN=local \
+            golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa go mod tidy
+          for f in go.mod go.sum; do echo "BEGIN-$f"; base64 -w 100 "image/tailscale/$f"; echo "END-$f"; done
