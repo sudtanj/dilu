@@ -15,11 +15,58 @@ ulimit -Sc 0 2>/dev/null || true
 
 die() { printf 'dilu-env: %s\n' "$1" >&2; exit "${2:-64}"; }
 
+# Joined steps only: replaces tailnet names (*.ts.net) and addresses (100.64.0.0/10, fd7a:115c:a1e0::/48)
+# in line. It works on pieces of about 1 KiB and hides a line with over 256 matches whole, so a long line
+# full of them stays quick: bash regex and substring work grows with the length of the string.
+mask_tailnet() {
+	[[ $line == *.[Tt][Ss].[Nn][Ee][Tt]* || $line == *100.* || $line == *[Ff][Dd]7[Aa]:* ]] || return 0
+	local LC_ALL=C at=0 count=0 rest out='' piece re lead addr pre
+	# Groups: what is before the match, the character before it, what gets replaced. The greedy first
+	# group gives the last match, so the text before it needs no second search.
+	local name='^(.*)([^A-Za-z0-9_.-]|[^A-Za-z0-9_-]\.)(([A-Za-z0-9_-]+\.)+[Tt][Ss]\.[Nn][Ee][Tt])[^A-Za-z0-9_-]'
+	local v4='^(.*)([^0-9.]|[^0-9]\.)(100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+)([^0-9.]|\.[^0-9])'
+	local v6='^(.*)(.)([Ff][Dd]7[Aa]:115[Cc]:[Aa]1[Ee]0([0-9A-Fa-f:]|\.[0-9])*)'
+	while ((at < ${#line})); do
+		piece=${line:at:1024}
+		if ((${#line} - at > 1024)); then
+			# Cut after a character no name or address holds, so no match spans two pieces.
+			if [[ $piece =~ .*[^A-Za-z0-9_.:-] ]]; then
+				piece=${BASH_REMATCH[0]}
+			else
+				rest=${line:at}
+				[[ $rest =~ ^[A-Za-z0-9_.:-]*.? ]]
+				piece=${BASH_REMATCH[0]}
+			fi
+		fi
+		at=$((at + ${#piece}))
+		# The spaces give a match at either end its neighbours.
+		piece=" $piece "
+		# An unbroken run this long with a match in it is hidden whole too.
+		if ((${#piece} > 4096)) && [[ $piece =~ $name || $piece =~ $v4 || $piece =~ $v6 ]]; then
+			line='***'
+			return 0
+		fi
+		for re in "$name" "$v4" "$v6"; do
+			while [[ $piece =~ $re ]]; do
+				if ((++count > 256)); then
+					line='***'
+					return 0
+				fi
+				pre=${BASH_REMATCH[1]} lead=${BASH_REMATCH[2]} addr=${BASH_REMATCH[3]}
+				piece=$pre$lead'***'${piece:${#pre}+${#lead}+${#addr}}
+			done
+		done
+		out+=${piece:1:${#piece}-2}
+	done
+	line=$out
+}
+
 mask_line() {
 	local v
 	for v in "${masks[@]}"; do
 		line=${line//"$v"/***}
 	done
+	if ((ts)); then mask_tailnet; fi
 }
 
 mask_stream() {
