@@ -441,16 +441,16 @@ you get exit 202 until you store the new line.
 
 | Code | Meaning |
 |---|---|
-| 0 to 199 | the remote status, unchanged |
+| 0 to 199 | the remote status, unchanged; a remote command killed by signal N exits `128+N` and prints `dilu-ssh: remote exit 128+N` |
 | 200 | usage: bad flag, or a missing or malformed variable |
 | 201 | auth: password refused, or the server offers no password authentication |
 | 202 | hostkey: the server key does not match the pin |
 | 203 | tunnel: could not connect (10 s per attempt, 2 s apart, 30 s in total) |
 | 204 | ssh: handshake (15 s limit), session or exec failed before the command ran |
 | 205 | status: the command ended without a status, or reported 200 or above |
-| 206 | lost: the connection dropped, stdin failed or a signal arrived after the command started |
+| 206 | lost: the connection dropped, stdin failed, writing output failed or a signal arrived after the command started |
 | 207 | internal: a bug |
-| 128+N | a signal arrived before the command started |
+| 128+N | a signal arrived before the command started, or a second signal forced the exit |
 
 Each tool failure prints `dilu-ssh: error[CLASS]: DETAIL`, and a nonzero remote status prints
 `dilu-ssh: remote exit N`. The command itself has no time limit, so set `timeout-minutes` on the job.
@@ -500,8 +500,9 @@ In the consumer repository:
 - `--host` takes an address, not a name, and there is no `known_hosts` file or trust on first use.
 - It retries the connect and nothing after it. If the connection drops while a script streams into
   `bash -s`, the host may run part of it, so wrap the script in `main() { ...; }; main`.
-- Remote output is as trustworthy as the host. Lines that start with `::` are runner commands on
-  GitHub Actions, so have the script print its own prefixed lines and nothing else.
+- Remote output is untrusted. The GitHub runner reads `::cmd::` at the start of a line, even after
+  spaces, and `##[cmd]` anywhere in it. Prefixing lines does not help. Keep Loki shipping on, give
+  the `dilu-ssh` step no `id`, and never put its output into another step's `run:`.
 - Older images have no `dilu-ssh`. To roll back, disable the consumer step first, and never pin an
   image without the tailnet join while a step sets `DILU_TAILNET`.
 

@@ -15,6 +15,8 @@ func main() {
 }
 
 func run() (code int) {
+	// A closed stdout or stderr must fail the write, not kill the process before it reports.
+	signal.Ignore(syscall.SIGPIPE)
 	out := newToolOut(os.Stderr)
 	defer func() {
 		if recover() != nil {
@@ -32,7 +34,7 @@ func run() (code int) {
 
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	signals := make(chan os.Signal, 1)
+	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		defer func() {
@@ -42,6 +44,10 @@ func run() (code int) {
 		}()
 		if s, ok := (<-signals).(syscall.Signal); ok {
 			cancel(signalCause(s))
+		}
+		// A second signal does not wait for the run to wind down, which a blocked output write can stall.
+		if s, ok := (<-signals).(syscall.Signal); ok {
+			os.Exit(128 + int(s))
 		}
 	}()
 

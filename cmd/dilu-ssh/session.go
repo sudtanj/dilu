@@ -43,8 +43,13 @@ func runCommand(ctx context.Context, a *app, cl *ssh.Client, conn *trackedConn, 
 	if err != nil {
 		return 0, false, setupErr(&timedOut)
 	}
-	sess.Stdout = tracked{w: a.stdout, mid: &out.midOut}
-	sess.Stderr = tracked{w: a.stderr, mid: &out.midErr}
+	var outputFailed atomic.Bool
+	abandon := func() {
+		outputFailed.Store(true)
+		_ = conn.Close()
+	}
+	sess.Stdout = tracked{w: a.stdout, mid: &out.midOut, fail: abandon}
+	sess.Stderr = tracked{w: a.stderr, mid: &out.midErr, fail: abandon}
 	stdin, err := sess.StdinPipe()
 	if err != nil {
 		return 0, false, setupErr(&timedOut)
@@ -85,6 +90,11 @@ func runCommand(ctx context.Context, a *app, cl *ssh.Client, conn *trackedConn, 
 	case <-stdinFailed:
 		return 0, true, newErr(classLost, "reading stdin failed; the connection was closed, remote state unknown")
 	default:
+	}
+
+	// Wait returns only after both output copies have ended.
+	if outputFailed.Load() {
+		return 0, true, newErr(classLost, "writing output failed; the connection was closed, remote state unknown")
 	}
 
 	var exit *ssh.ExitError

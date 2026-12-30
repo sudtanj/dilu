@@ -85,16 +85,21 @@ func (o *toolOut) printf(format string, args ...any) {
 	_, _ = io.WriteString(o.w, line)
 }
 
-// tracked wraps a stream the remote writes to, so printf knows where the cursor is.
+// tracked wraps a stream the remote writes to, so printf knows where the cursor is. A failed write calls
+// fail: x/crypto stops draining the channel, so the remote would block and the run never end.
 type tracked struct {
-	w   io.Writer
-	mid *atomic.Bool
+	w    io.Writer
+	mid  *atomic.Bool
+	fail func()
 }
 
 func (t tracked) Write(p []byte) (int, error) {
 	n, err := t.w.Write(p)
 	if n > 0 {
 		t.mid.Store(p[n-1] != '\n')
+	}
+	if err != nil {
+		t.fail()
 	}
 	return n, err
 }

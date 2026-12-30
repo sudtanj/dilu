@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -33,11 +34,20 @@ type process struct {
 // start launches dilu-ssh with exactly env, nothing inherited.
 func start(t *testing.T, env []string, stdin io.Reader, args ...string) *process {
 	t.Helper()
+	return startTo(t, nil, env, stdin, args...)
+}
+
+// startTo is start with stdout going to w, or to p.stdout when w is nil.
+func startTo(t *testing.T, w *os.File, env []string, stdin io.Reader, args ...string) *process {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
 	p := &process{cmd: exec.CommandContext(ctx, os.Args[0], args...), stdout: &syncBuf{}, stderr: &syncBuf{}}
 	p.cmd.Env = append([]string{"DILU_SSH_TEST_MAIN=1"}, env...)
 	p.cmd.Stdin, p.cmd.Stdout, p.cmd.Stderr = stdin, p.stdout, p.stderr
+	if w != nil {
+		p.cmd.Stdout = w
+	}
 	p.cmd.WaitDelay = time.Second
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -212,6 +222,64 @@ func TestBinarySignals(t *testing.T) {
 			t.Errorf("exit %d, stderr %q", code, p.stderr.String())
 		}
 	})
+}
+
+// A reader that went away, as in `dilu-ssh ... | head -1`, is a lost run and not death by SIGPIPE.
+func TestBinaryClosedStdoutIs206(t *testing.T) {
+	sshd := newFakeSSHD(t, "ed25519")
+	sshd.behavior = writeBoth("hello\n", "", 0)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	r.Close()
+	p := startTo(t, w, stepEnv(pinFor(sshd), ""), nil, stepArgs(t, sshd.addr())...)
+	code := p.wait(t)
+	if code != 206 || !strings.HasPrefix(p.stderr.String(), "dilu-ssh: error[lost]: writing output failed") {
+		t.Errorf("exit %d, stderr %q", code, p.stderr.String())
+	}
+}
+
+// A stdout that is never read blocks the run after the first signal; the second one ends it.
+func TestBinarySecondSignalForcesExit(t *testing.T) {
+	sshd := newFakeSSHD(t, "ed25519")
+	var sent atomic.Int64
+	dropped := make(chan struct{})
+	sshd.behavior = func(s *sshdSession) {
+		defer close(dropped)
+		chunk := make([]byte, 32<<10)
+		for {
+			n, err := s.ch.Write(chunk)
+			sent.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	p := startTo(t, w, stepEnv(pinFor(sshd), ""), nil, stepArgs(t, sshd.addr())...)
+	// One byte shows the output copy is running; 1 MiB is far more than the pipe holds.
+	_ = r.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := r.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "output sent", func() bool { return sent.Load() >= 1<<20 })
+	_ = p.cmd.Process.Signal(syscall.SIGINT)
+	select {
+	case <-dropped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first signal did not close the connection")
+	}
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	if code := p.wait(t); code != 143 {
+		t.Errorf("exit %d, stderr %q", code, p.stderr.String())
+	}
 }
 
 // AC 9

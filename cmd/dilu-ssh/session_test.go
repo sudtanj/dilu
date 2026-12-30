@@ -180,6 +180,70 @@ func TestDropMidRunIs206(t *testing.T) {
 	}
 }
 
+// failingWriter accepts room bytes and then fails.
+type failingWriter struct{ room int }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	n := min(len(p), w.room)
+	w.room -= n
+	if n < len(p) {
+		return n, errors.New("write-error-marker")
+	}
+	return n, nil
+}
+
+// AC 9: a failed local write ends the run as lost instead of leaving the remote blocked on the window.
+func TestOutputWriteErrorIs206(t *testing.T) {
+	// Far more than the 2 MiB channel window.
+	const flood = 8 << 20
+	floodOut := func(s *sshdSession) {
+		_, _ = s.ch.Write(make([]byte, flood))
+		exitWith(0)(s)
+	}
+	floodErr := func(s *sshdSession) {
+		_, _ = s.ch.Stderr().Write(make([]byte, flood))
+		exitWith(0)(s)
+	}
+	for name, c := range map[string]struct {
+		behavior execBehavior
+		stderr   bool // break stderr, which also loses the tool's line
+		room     int
+	}{
+		"large stdout": {behavior: floodOut, room: 100},
+		"small stdout": {behavior: writeBoth("hello\n", "", 0)},
+		"large stderr": {behavior: floodErr, stderr: true, room: 100},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.sshd.behavior = c.behavior
+			if c.stderr {
+				e.a.stderr = &failingWriter{room: c.room}
+			} else {
+				e.a.stdout = &failingWriter{room: c.room}
+			}
+			done := make(chan int, 1)
+			go func() { done <- e.run() }()
+			var code int
+			select {
+			case code = <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the run hangs after a failed write")
+			}
+			if c.stderr {
+				if code != 206 {
+					t.Fatalf("exit %d, want 206", code)
+				}
+				return
+			}
+			e.wantTool(code, 206)
+			want := "dilu-ssh: error[lost]: writing output failed; the connection was closed, remote state unknown"
+			if got := e.toolLines(); len(got) != 1 || got[0] != want {
+				t.Errorf("tool lines %q", got)
+			}
+		})
+	}
+}
+
 // AC 2
 func TestOutputStreamsStaySeparate(t *testing.T) {
 	e := newEnv(t)

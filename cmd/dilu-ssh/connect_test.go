@@ -107,6 +107,16 @@ func TestKeyboardInteractiveOnly(t *testing.T) {
 	}
 }
 
+// AC 8: a partial success does not get the password a second time.
+func TestPartialSuccessSendsPasswordOnce(t *testing.T) {
+	e := newEnv(t)
+	e.sshd.partial = true
+	e.wantTool(e.run(), 201)
+	if n := len(e.sshd.attempts()); n != 1 {
+		t.Errorf("%d password attempts, want 1", n)
+	}
+}
+
 // AC 8: x/crypto's server sends the disconnect instead of the failure once MaxAuthTries is reached.
 func TestAuthDisconnectIs204(t *testing.T) {
 	e := newEnv(t)

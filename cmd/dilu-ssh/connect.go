@@ -85,9 +85,19 @@ func handshake(ctx context.Context, a *app, conn *trackedConn) (*ssh.Client, err
 		algorithms = []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
 	}
 	var mismatch atomic.Bool
+	// x/crypto offers a password again after a partial success, up to 64 times.
+	var offered, reoffered bool
+	password := func() (string, error) {
+		if offered {
+			reoffered = true
+			return "", errors.New("password already offered")
+		}
+		offered = true
+		return a.cfg.password, nil
+	}
 	cfg := &ssh.ClientConfig{
 		User:              a.cfg.user,
-		Auth:              []ssh.AuthMethod{ssh.Password(a.cfg.password)},
+		Auth:              []ssh.AuthMethod{ssh.PasswordCallback(password)},
 		HostKeyAlgorithms: algorithms,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			if bytes.Equal(key.Marshal(), a.cfg.hostKey.Marshal()) {
@@ -114,7 +124,7 @@ func handshake(ctx context.Context, a *app, conn *trackedConn) (*ssh.Client, err
 		switch {
 		case mismatch.Load() || errors.As(err, &negotiation) && negotiation.What == "host key":
 			return nil, newErr(classHostKey, "the server host key does not match the pin")
-		case strings.Contains(err.Error(), "unable to authenticate"):
+		case reoffered || strings.Contains(err.Error(), "unable to authenticate"):
 			return nil, newErr(classAuth, "password authentication refused")
 		}
 		return nil, failed

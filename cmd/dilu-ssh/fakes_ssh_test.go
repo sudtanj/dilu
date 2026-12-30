@@ -36,6 +36,7 @@ type fakeSSHD struct {
 	password      string
 	banner        string
 	kbdOnly       bool
+	partial       bool // answer a right password with partial success, asking for it again
 	maxTries      int
 	behavior      execBehavior
 	rejectExec    bool
@@ -144,7 +145,8 @@ func (s *fakeSSHD) serve(raw net.Conn) {
 			return nil, errors.New("unauthorized")
 		}
 	} else {
-		cfg.PasswordCallback = func(m ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+		var check func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error)
+		check = func(m ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.users = append(s.users, m.User())
@@ -152,8 +154,12 @@ func (s *fakeSSHD) serve(raw net.Conn) {
 			if string(password) != s.password {
 				return nil, errors.New("unauthorized")
 			}
+			if s.partial {
+				return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{PasswordCallback: check}}
+			}
 			return nil, nil
 		}
+		cfg.PasswordCallback = check
 	}
 	if s.banner != "" {
 		cfg.BannerCallback = func(ssh.ConnMetadata) string { return s.banner }
