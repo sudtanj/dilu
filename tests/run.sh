@@ -1891,6 +1891,12 @@ joinfail 'daemon never runs up' 'daemon did not start' 5 FAKE_TS_DAEMON_EXIT=alw
 ts_count logout
 ((n == 0 && ts_ok))
 ck $? "ts-AC7: no logout when up was never started"
+joinfail 'daemon dies during up' 'daemon did not start' 5 FAKE_TS_DIE_IN_UP=1
+ts_count up
+ups=$n
+ts_count logout
+((ups == 5 && n == 0 && ts_ok))
+ck $? "ts-AC7: no logout when the daemon died after up started ($ups up, $n logout)"
 
 ts_run FAKE_TS_DAEMON_EXIT=1 -- bash -c 'echo ran'
 ts_count start
@@ -1995,6 +2001,11 @@ if need "ts-AC8: join time limit"; then
 		else
 			[[ $code == 69 && $out == 'dilu-env: tailnet join failed: timeout' ]] && ((n == 0 && t >= 59 && t <= 75))
 			ck $? "ts-AC8: $c: stopped at 60 s with exit 69, command not run (${t}s)"
+		fi
+		if [[ $c == hang ]]; then
+			ts_count logout
+			((n == 1))
+			ck $? "ts-AC8: a join timeout during up is followed by one logout"
 		fi
 	done
 	no_ts_proc
@@ -2451,6 +2462,10 @@ if [[ -r $wf ]]; then
 	code=- out='' ck $? "ts-AC18: build runs make check-tailscale"
 	wants "ts-AC19, AC20, AC28: build runs the host checks" 'make check-tailscale-sum' \
 		'tests/check-size.sh' 'tests/check-tun.sh' 'tests/check-main-run.sh'
+	wants "ts-AC21: build declares and writes run_ref" \
+		'run_ref: ${{ steps.push.outputs.run_ref }}' 'echo "run_ref=$REPO@${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"'
+	wants "ts-AC28: a main run fails when sha-<commit> is not this run's build" \
+		'if [[ $GITHUB_REF == refs/heads/main ]]; then' '[[ ${BASH_REMATCH[1]} == "$digest" ]] || {'
 else
 	fail "ts-AC21: $wf is not mounted in the test container"
 fi

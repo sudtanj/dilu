@@ -6,7 +6,7 @@ that step's environment before your bash runs. Your secrets stay in Bitwarden, s
 editing YAML, not migrating secrets.
 
 Image: [`docker.io/sudtanj/dilu-runner`](https://hub.docker.com/r/sudtanj/dilu-runner) (linux/amd64). Tags:
-`sha-<commit>` and `X.Y.Z`.
+`sha-<commit>`, `sha-<commit>-<run id>-<attempt>` (builds from `main`) and `X.Y.Z`.
 
 The image contains a distroless Debian base (glibc), a static bash 5.3 built without readline,
 history, completion or `/dev/tcp`, the `bws` CLI, `dilu-env`, a `tail` keepalive shim, a static busybox `tar` built with only the tar applet

@@ -16,6 +16,7 @@
 #   FAKE_TS_NOSOCKET=1            the daemon stays up and never creates the socket
 #   FAKE_TS_IGNORE_TERM=1         the daemon ignores TERM
 #   FAKE_TS_DIE_AFTER_UP=1        the daemon dies once up has succeeded
+#   FAKE_TS_DIE_IN_UP=1           up stops the daemon and exits 1
 #   FAKE_TS_UP_EXIT=N             up exits N
 #   FAKE_TS_UP_HANG=1             up never finishes
 #   FAKE_TS_UP_DELAY=SECS         up succeeds after SECS
@@ -185,6 +186,11 @@ if [[ $role == up ]]; then
 	event up
 	if ! connected; then
 		printf 'failed to connect to local tailscaled\n' >&2
+		exit 1
+	fi
+	if [[ -n ${knob[FAKE_TS_DIE_IN_UP]-} ]]; then
+		read -r pid <"$sock"
+		kill -TERM "$pid"
 		exit 1
 	fi
 	if [[ -n ${knob[FAKE_TS_UP_HANG]-} ]]; then
