@@ -4,7 +4,8 @@
 # values in its output: the keys listed in DILU_KEYS (space- or comma-separated; a trailing ? marks a
 # key optional, skipped when no secret has it), or every secret the machine account in
 # BWS_ACCESS_TOKEN can read when DILU_KEYS is empty.
-# Loading TAILSCALE_OAUTH_CLIENT_SECRET joins the tailnet while COMMAND runs; COMMAND never gets the secret.
+# With DILU_TAILNET=1, COMMAND runs joined to the tailnet: TAILSCALE_OAUTH_CLIENT_SECRET must be among
+# the loaded secrets and COMMAND never gets it. Without it that key is a secret like any other.
 # -p: ignore BASH_ENV, SHELLOPTS and exported functions that an earlier CI step may have planted.
 set -euo pipefail
 # A crash must not write the Loki token (or a secret) into a core file. The command gets the job's own
@@ -452,11 +453,14 @@ push_dilu() {
 	loki_flush
 }
 
-# Dump mode: bws runs `dilu-env -c "--dilu-dump [KEY...]"` as its --shell with --no-inherit-env,
+# Dump mode: bws runs `dilu-env -c "--dilu-dump [+tailnet] [KEY...]"` as its --shell with --no-inherit-env,
 # so the environment holds only PATH, bash's own variables and the secrets. Print the secrets for
 # eval: the listed keys, each of which must exist unless marked `?`, or every secret when none are listed.
 if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; then
 	read -r -a want <<<"${2#--dilu-dump}"
+	# +tailnet, never a valid key, marks a step that joins: the Tailscale key is then held back.
+	ts_opt=0
+	if [[ ${want[0]-} == +tailnet ]]; then ts_opt=1 want=("${want[@]:1}"); fi
 	all=() names=() warns=() shipping=0
 	for name in DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN; do
 		if [[ -v $name && ${!name@a} == *x* ]]; then
@@ -492,7 +496,7 @@ if [[ ${1:-} == -c && (${2:-} == --dilu-dump || ${2:-} == "--dilu-dump "*) ]]; t
 			continue
 		fi
 		# The Tailscale key stays with dilu-env: not exported, not in DILU_NAMES.
-		if [[ $name == TAILSCALE_OAUTH_CLIENT_SECRET ]]; then
+		if ((ts_opt)) && [[ $name == TAILSCALE_OAUTH_CLIENT_SECRET ]]; then
 			printf 'ts_key=%q\n' "${!name}"
 			continue
 		fi
@@ -689,7 +693,11 @@ if [[ ${1:-} == -- ]]; then shift; fi
 [[ -n ${BWS_ACCESS_TOKEN:-} ]] || die "BWS_ACCESS_TOKEN is not set"
 list=${DILU_KEYS:-}
 # Job-supplied Loki values and handoff signals must not steer where logs go or fake a handoff.
-unset DILU_KEYS DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN DILU_SHIP warns TAILSCALE_OAUTH_CLIENT_SECRET DILU_TS ts_key
+ts_opt=${DILU_TAILNET:-}
+unset DILU_KEYS DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN DILU_SHIP warns DILU_TAILNET DILU_TS ts_key
+[[ -z $ts_opt || $ts_opt == 1 ]] || die "DILU_TAILNET must be 1 or unset"
+# A job variable of the key's name must not pose as the loaded one.
+[[ -z $ts_opt ]] || unset TAILSCALE_OAUTH_CLIENT_SECRET
 # Flatten newlines too: read stops at the first one, and a YAML block scalar has several.
 read -r -a keys <<<"${list//[$',\t\r\n']/ }"
 [[ -z $list || ${#keys[@]} -gt 0 ]] || die "DILU_KEYS lists no keys"
@@ -700,7 +708,7 @@ done
 # bws must exit before COMMAND starts: /proc/<pid>/environ keeps the environment a process was
 # started with, so a live ancestor holding the token would expose it.
 unset BASH_ENV ENV
-exports=$(/usr/local/bin/bws run --no-inherit-env --shell "$0" -- "--dilu-dump ${keys[*]}") || exit
+exports=$(/usr/local/bin/bws run --no-inherit-env --shell "$0" -- "--dilu-dump${ts_opt:+ +tailnet} ${keys[*]}") || exit
 unset BWS_ACCESS_TOKEN
 eval "$exports"
 # A job can export the name, which would hand COMMAND the dump.
@@ -723,7 +731,8 @@ if loki_check; then
 	export DILU_SHIP=1
 fi
 unset DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN warns
-if [[ -v ts_key ]]; then
+if [[ -n $ts_opt ]]; then
+	[[ -v ts_key ]] || die "DILU_TAILNET=1, but TAILSCALE_OAUTH_CLIENT_SECRET was not loaded" 65
 	# A subshell, so the byte-based LC_ALL=C does not reach the command.
 	(LC_ALL=C && [[ $ts_key == tskey-client-?* && $ts_key != *[[:space:]?]* ]]) || die "TAILSCALE_OAUTH_CLIENT_SECRET is invalid" 65
 	exec 9< <(printf '%s\n' "$ts_key")

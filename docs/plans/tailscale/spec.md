@@ -14,7 +14,7 @@ The owner asked for this on 2026-12-30: "just connect to my tailnet and let the 
 
 ## Announcement
 
-A dilu-runner step that loads `TAILSCALE_OAUTH_CLIENT_SECRET` from Bitwarden is on your tailnet while its command runs. `dilu-env` joins as a throwaway `tag:ci` device, runs your command, and logs out when the command ends or fails. A cancelled GitHub job needs the cleanup step under Leave. To reach tailnet IPs, enable TUN on the job container: then any tool can open 100.x addresses. Without TUN the step falls back to a proxy that only tools honoring proxy variables use. If the join fails, your command does not run.
+A dilu-runner step that sets `DILU_TAILNET=1` and loads `TAILSCALE_OAUTH_CLIENT_SECRET` from Bitwarden is on your tailnet while its command runs. `dilu-env` joins as a throwaway `tag:ci` device, runs your command, and logs out when the command ends or fails. A cancelled GitHub job needs the cleanup step under Leave. To reach tailnet IPs, enable TUN on the job container: then any tool can open 100.x addresses. Without TUN the step falls back to a proxy that only tools honoring proxy variables use. If the join fails, your command does not run.
 
 ```yaml
 environment: tailnet   # job level; holds the dedicated machine-account token
@@ -23,6 +23,7 @@ steps:
     env:
       BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}
       DILU_KEYS: "TAILSCALE_OAUTH_CLIENT_SECRET DB_HOST DB_PASSWORD"
+      DILU_TAILNET: "1"
     run: ./migrate.sh   # DB_HOST holds a 100.x address
 ```
 
@@ -40,21 +41,21 @@ steps:
 
 ### Trigger
 
-`dilu-env` joins when `TAILSCALE_OAUTH_CLIENT_SECRET` is among the secrets it loaded from Bitwarden for this step:
+`dilu-env` joins when the step sets `DILU_TAILNET=1` and `TAILSCALE_OAUTH_CLIENT_SECRET` is among the secrets it loaded from Bitwarden. The opt-in exists because a job may load that key for another use, such as handing it to a server it sets up.
 
-| `DILU_KEYS` | Secret readable by the machine account | Result |
+| `DILU_TAILNET` | Key loaded | Result |
 |---|---|---|
-| empty | yes | join |
-| lists the key, with or without `?` | yes | join |
-| set, does not list the key | yes or no | no join |
-| lists the key without `?` | no | exit 65 (existing missing-key rule) |
-| lists the key with `?`, or empty | no | no join, no message |
+| `1` | yes (`DILU_KEYS` empty, or lists it with or without `?`) | join; the command never receives the key |
+| `1` | no (not listed, or optional and absent) | exit 65; the command does not run |
+| unset or empty | yes | no join; the key is exported like any other secret |
+| unset or empty | no | no join |
+| any other value | either | exit 64 before `bws` runs |
 
-The command never receives the secret, the same treatment as the Loki keys. A job variable of that name is removed and never triggers a join.
+A required listed key that no secret has exits 65 with or without the opt-in (existing missing-key rule).
 
-The empty `DILU_KEYS` row means that once the machine account can read the key, every step that loads all secrets joins. The key therefore lives in its own Bitwarden project (Owner setup), and the consumer guard rejects an empty `DILU_KEYS` on jobs that hold that account's token.
+With the opt-in, a job variable of the key's name is removed and never stands in for the secret. `DILU_TAILNET` does not reach the command. Without the opt-in the step behaves as it did before this feature.
 
-An image older than this feature does not know the key: it exports the secret to the command and joins nothing. No consumer names the key before it pins an image that has the feature.
+An image older than this feature ignores `DILU_TAILNET`: it exports the secret to the command and joins nothing. No consumer sets the opt-in before it pins an image that has the feature.
 
 ### Who is trusted with the key
 
@@ -140,10 +141,10 @@ The image gets one combined `tailscale`/`tailscaled` binary built in a golang st
 
 Criteria 1 to 17 and 23 to 26 are checks in `tests/run.sh`, run by `make test` with fake `tailscale` and `tailscaled` mounted over the real paths, as the fake `bws` and `curl` are. The fakes record argv, environment, the auth key read from the pipe, and start and stop events, and take failure and hang switches.
 
-1. WHEN a step's loaded secrets include `TAILSCALE_OAUTH_CLIENT_SECRET` THE SYSTEM SHALL start `tailscaled`, join with the flags under Join, run the command after the join succeeded, and exit with the command's code.
-2. WHEN `DILU_KEYS` is set and does not list the key, or the machine account cannot read it and it is absent or optional, THE SYSTEM SHALL start no Tailscale process, set no proxy variable and print no Tailscale line.
-3. WHEN `DILU_KEYS` lists the key without `?` and no secret has it THE SYSTEM SHALL exit 65 without starting `tailscaled` or the command.
-4. WHEN the job sets `TAILSCALE_OAUTH_CLIENT_SECRET` itself and Bitwarden does not supply it THE SYSTEM SHALL not join and SHALL hide that variable from the command.
+1. WHEN a step sets `DILU_TAILNET=1` and its loaded secrets include `TAILSCALE_OAUTH_CLIENT_SECRET` THE SYSTEM SHALL start `tailscaled`, join with the flags under Join, run the command after the join succeeded, and exit with the command's code.
+2. WHEN `DILU_TAILNET` is unset or empty THE SYSTEM SHALL start no Tailscale process, set no proxy variable, print no Tailscale line and treat `TAILSCALE_OAUTH_CLIENT_SECRET` as any other secret.
+3. WHEN `DILU_TAILNET=1` and the key is not loaded THE SYSTEM SHALL exit 65 without starting `tailscaled` or the command; WHEN `DILU_TAILNET` holds another value THE SYSTEM SHALL exit 64 before `bws` runs.
+4. WHEN `DILU_TAILNET=1`, the job sets `TAILSCALE_OAUTH_CLIENT_SECRET` itself and Bitwarden does not supply it THE SYSTEM SHALL not use that variable and SHALL not run the command.
 5. WHEN a step joins THE SYSTEM SHALL keep the secret out of the command's environment and out of every argv and environment of `tailscale` and `tailscaled`, deliver it through the pipe with the two query parameters, and mask it in command output.
 6. WHEN the secret is empty, does not start with `tskey-client-`, or contains `?`, whitespace or a newline, THE SYSTEM SHALL exit 65 before starting `tailscaled`, printing the key name and no part of the value.
 7. WHEN `tailscaled` exits early or `tailscale up` returns non-zero THE SYSTEM SHALL exit 69 without running the command, print one `tailnet join failed` line, and leave no daemon process.
@@ -163,7 +164,7 @@ Image and live checks:
 18. WHEN CI runs a new `make check-tailscale` on the built image THE SYSTEM SHALL show that the real binary starts in userspace mode without credentials, accepts every `tailscaled` and `tailscale up` flag named here, listens on the proxy port, and serves a proxied request to a public HTTPS site.
 19. WHEN the image is 100,663,296 bytes or smaller THE SYSTEM SHALL pass `make check-size`, and WHEN it is one byte larger it SHALL fail. `check-size` SHALL print the Docker storage driver.
 20. WHEN the Tailscale module does not match `go.sum` THE SYSTEM SHALL fail the image build.
-21. WHEN the release workflow runs on a push to `main` THE SYSTEM SHALL, in a `tailnet-smoke` job bound to the `tailnet` environment with a two-entry matrix (proxy, tun), load only `TAILSCALE_OAUTH_CLIENT_SECRET`, join the real tailnet in that mode, leave without a warning, print no `.ts.net` name or tailnet address, and fail if the daemon's peak memory exceeds the ceiling. The ceiling is provisionally 80 MiB and is then set to twice the first live peak. Pull request and tag runs SHALL not join. A test in `tests/` checks this workflow text.
+21. WHEN the release workflow runs on a push to `main` THE SYSTEM SHALL, in a `tailnet-smoke` job bound to the `tailnet` environment with a two-entry matrix (proxy, tun), load only `TAILSCALE_OAUTH_CLIENT_SECRET`, set `DILU_TAILNET=1`, join the real tailnet in that mode, leave without a warning, print no `.ts.net` name or tailnet address, and fail if the daemon's peak memory exceeds the ceiling. The ceiling is provisionally 80 MiB and is then set to twice the first live peak. Pull request and tag runs SHALL not join. A test in `tests/` checks this workflow text.
 22. WHEN the owner runs the first consumer job from `main` once in each mode THE SYSTEM SHALL connect to the granted host:port and be refused on a port that is not granted; and WHEN the owner cancels one run by hand, and lets another hit its step `timeout-minutes`, THE SYSTEM SHALL leave no command running and no `tag:ci` device in the admin console. This is the one manual release check. The plan records pass or fail only, with no host, address or port.
 23. WHEN `dilu-env` is killed with `SIGKILL` after `tailscaled` started THE SYSTEM SHALL run logout and stop `tailscaled` within 15 seconds.
 24. WHEN Loki shipping is on THE SYSTEM SHALL send the join lines, including a join failure, to the `job="dilu"` stream.
@@ -179,7 +180,7 @@ Image and live checks:
 
 ## Consumer guard (infrastructure repo follow-up)
 
-`dilu-env` cannot see what triggered the job. A joined job (one that names the key or `TAILNET_BWS_ACCESS_TOKEN`, or declares the `tailnet` environment) must:
+`dilu-env` cannot see what triggered the job. A joined job (one that sets `DILU_TAILNET`, names `TAILNET_BWS_ACCESS_TOKEN`, or declares the `tailnet` environment) must:
 
 - carry `if: github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)`;
 - declare `environment: tailnet`;
@@ -222,7 +223,7 @@ A holder of the secret can mint reusable, non-ephemeral keys for every tag the c
 
 ### Rolling back to an older image
 
-The order matters, because an older image hands the secret to the command:
+The order matters, because an older image ignores `DILU_TAILNET` and hands the secret to the command:
 
 1. Remove the key from each consumer's `DILU_KEYS`, or disable the job.
 2. Delete the Bitwarden secret, or remove it from that machine account's project.

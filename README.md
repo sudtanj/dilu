@@ -31,7 +31,8 @@ dilu-env -- ./deploy.sh
 Bitwarden key, so a secret keyed `DB_PASSWORD` becomes `$DB_PASSWORD`. It removes
 `BWS_ACCESS_TOKEN` from the environment and replaces secret values with `***` in the command's
 stdout and stderr. On GitHub Actions it also registers each value with `::add-mask::`. The Loki keys
-and the [Tailscale key](#joining-your-tailnet) are the exception: your command never receives them.
+are the exception: your command never receives them. The same holds for the
+[Tailscale key](#joining-your-tailnet) in a step that joins your tailnet.
 
 Keys must be upper-case (`[A-Z][A-Z0-9_]*`). `dilu-env` skips, with a warning, lower-case keys,
 the `BWS_`, `DILU_`, `BASH_` and `LD_` prefixes, and variables bash itself uses, such as `HOME`,
@@ -199,10 +200,10 @@ Limits of `dilu-gcp-ssh`:
 
 ## Joining your tailnet
 
-A step that loads the secret `TAILSCALE_OAUTH_CLIENT_SECRET` from Bitwarden is on your tailnet while its
-command runs. `dilu-env` joins as a throwaway `tag:ci` device, runs your command and logs out when
-the command ends or fails. If the join fails, your command does not run (exit 69). The command never
-receives the secret. Do the [owner setup](#owner-setup) first.
+A step that sets `DILU_TAILNET: "1"` and loads the secret `TAILSCALE_OAUTH_CLIENT_SECRET` from
+Bitwarden is on your tailnet while its command runs. `dilu-env` joins as a throwaway `tag:ci` device,
+runs your command and logs out when the command ends or fails. If the join fails, your command does
+not run (exit 69). The command never receives the secret. Do the [owner setup](#owner-setup) first.
 
 ```yaml
 jobs:
@@ -219,6 +220,7 @@ jobs:
         env:
           BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}
           DILU_KEYS: "TAILSCALE_OAUTH_CLIENT_SECRET DB_HOST DB_PASSWORD"
+          DILU_TAILNET: "1"
         run: ./migrate.sh # DB_HOST holds a 100.x address
       # The next step is for cancelled jobs, see below.
       - if: always()
@@ -232,10 +234,14 @@ jobs:
           if ((n)); then read -r -t 15 <> <(:) || true; fi
 ```
 
-`dilu-env` joins when `DILU_KEYS` lists the key, or when `DILU_KEYS` is empty and the machine
-account can read the key. In the second case every step that uses that account joins, so list your
-keys. A job variable named `TAILSCALE_OAUTH_CLIENT_SECRET` is removed and never triggers a join. A value
-that does not start with `tskey-client-`, or holds `?` or whitespace, exits 65.
+`DILU_TAILNET: "1"` is what asks for the join. The key must also be loaded: list it in `DILU_KEYS`,
+or leave `DILU_KEYS` empty when the machine account can read it. If it is not loaded, the step exits
+65 and your command does not run. A value other than `1` exits 64; an empty one counts as unset. In a
+joined step a job variable named `TAILSCALE_OAUTH_CLIENT_SECRET` is removed, and a loaded value that
+does not start with `tskey-client-`, or holds `?` or whitespace, exits 65.
+
+Without `DILU_TAILNET`, the key is an ordinary secret: `dilu-env` exports it to your command like any
+other, and nothing joins. A job that hands the OAuth secret to a server it sets up works that way.
 
 The image has no client such as `ssh`, `psql`, `nc` or `curl` on `PATH`, and bash has no `/dev/tcp`.
 Bring your own tool in the repository or through the CI runner. Use IP addresses: MagicDNS names do
@@ -275,7 +281,8 @@ So give joined steps their own job. Put at most a SHA-pinned checkout before the
 dependencies (`npm ci`, `pip install` and the like) before or in them, and use no other third-party
 actions. A TUN step also needs its own job.
 
-For any job that names the key or `TAILNET_BWS_ACCESS_TOKEN`, or declares the `tailnet` environment:
+For any job that sets `DILU_TAILNET`, names `TAILNET_BWS_ACCESS_TOKEN` or declares the `tailnet`
+environment:
 
 - use the `if:` line from the example, so only trusted events on `main` run it;
 - declare `environment: tailnet` and take `BWS_ACCESS_TOKEN` on joined steps from
@@ -368,8 +375,8 @@ A holder of the secret can mint reusable, non-ephemeral keys for every tag the c
 
 ### Upgrades and rollback
 
-An image without this feature does not know the key: it exports the secret to your command and joins
-nothing. Pin the new digest in a consumer before its `DILU_KEYS` names the key.
+An image without this feature ignores `DILU_TAILNET`: it exports the secret to your command and joins
+nothing. Pin the new digest in a consumer before a step sets `DILU_TAILNET`.
 
 To go back to an older image, keep this order:
 

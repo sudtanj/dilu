@@ -13,7 +13,7 @@ the image carries your jobs across vendors the same way.
 
 - The published image MUST NOT exceed 96 MiB uncompressed. CI MUST fail a build that does.
 - Dilu MUST NOT run a daemon, except `tailscaled`, which `dilu-env` MAY start for one step that
-  loads `TAILSCALE_OAUTH_CLIENT_SECRET` and MUST stop before it exits. Otherwise the only long-lived
+  sets `DILU_TAILNET=1` and MUST stop before it exits. Otherwise the only long-lived
   process is the keepalive that container-job vendors require, and it MUST use no CPU while idle.
 - Loading secrets and masking output MUST fit in a job on a 1 vCPU, 1 GB RAM host.
 
@@ -29,7 +29,8 @@ must not crowd out the job.
 - Secrets loaded for one step MUST NOT be visible to a later step unless that step loads them
   again.
 - A process that holds a secret MUST disable core dumps: core dumps count as files.
-- `dilu-env` MUST keep `TAILSCALE_OAUTH_CLIENT_SECRET` to itself: it passes the key to `tailscale`
+- `dilu-env` MUST join the tailnet only in a step that sets `DILU_TAILNET=1`. In that step it MUST
+  keep `TAILSCALE_OAUTH_CLIENT_SECRET` to itself: it passes the key to `tailscale`
   through a pipe and MUST NOT export it or put it in a file, argument list or the environment of
   another process.
 
@@ -99,7 +100,8 @@ Rationale: people trust this image with their credentials; that trust needs proo
   exception is `DILU_LOKI_URL`, `DILU_LOKI_USER` and `DILU_LOKI_TOKEN`: `dilu-env` MUST always load
   them when present, MUST NOT export them to the wrapped command, and MUST keep them out of every
   process environment and argument list.
-  The other exception is `TAILSCALE_OAUTH_CLIENT_SECRET`, which `dilu-env` MUST NOT export to the
+  The other exception is `TAILSCALE_OAUTH_CLIENT_SECRET` in a step that sets `DILU_TAILNET=1`:
+  `dilu-env` MUST NOT export it to the
   wrapped command (Principle II).
 - `bws` MUST exit before the wrapped command starts, so no ancestor of that command holds the
   token in its process environment.

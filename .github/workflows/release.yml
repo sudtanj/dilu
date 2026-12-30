@@ -281,6 +281,7 @@ jobs:
         env:
           BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}
           DILU_KEYS: TAILSCALE_OAUTH_CLIENT_SECRET
+          DILU_TAILNET: "1"
           MODE: ${{ matrix.mode }}
         run: |
           code=0
