@@ -11,11 +11,12 @@ Image: [`docker.io/sudtanj/dilu-runner`](https://hub.docker.com/r/sudtanj/dilu-r
 The image contains a distroless Debian base (glibc), a static bash 5.3 built without readline,
 history, completion or `/dev/tcp`, the `bws` CLI, `dilu-env`, a `tail` keepalive shim, a static busybox `tar` built with only the tar applet
 (gzip included), so `actions/checkout` can unpack the repo without git, and a static HTTPS-only
-curl at `/usr/local/libexec/dilu/curl` that only `dilu-env` uses, and `dilu-gcp-ssh`, a static Go binary
-that runs a command on a GCP VM over IAP SSH. It also holds Tailscale (one binary for `tailscaled`
-and `tailscale`, under `/usr/local/libexec/dilu/`) so a step can [join your tailnet](#joining-your-tailnet).
-It has no package manager and no
-coreutils, and steps have no `curl` or `wget` on `PATH`. It runs as `nonroot` (uid 65532).
+curl at `/usr/local/libexec/dilu/curl` that only `dilu-env` uses. Two static Go binaries run remote
+commands: `dilu-gcp-ssh` on a GCP VM over IAP SSH, and
+[`dilu-ssh`](#running-a-command-on-a-tailnet-host) on a tailnet host over password SSH. It also holds
+Tailscale (one binary for `tailscaled` and `tailscale`, under `/usr/local/libexec/dilu/`) so a step can
+[join your tailnet](#joining-your-tailnet). It has no package manager and no coreutils, and steps have
+no `curl` or `wget` on `PATH`. It runs as `nonroot` (uid 65532).
 The image is about 73 MB uncompressed; the build fails above 96 MiB.
 
 ## How it works
@@ -243,9 +244,10 @@ does not start with `tskey-client-`, or holds `?` or whitespace, exits 65.
 Without `DILU_TAILNET`, the key is an ordinary secret: `dilu-env` exports it to your command like any
 other, and nothing joins. A job that hands the OAuth secret to a server it sets up works that way.
 
-The image has no client such as `ssh`, `psql`, `nc` or `curl` on `PATH`, and bash has no `/dev/tcp`.
-Bring your own tool in the repository or through the CI runner. Use IP addresses: MagicDNS names do
-not resolve.
+The image has no general client such as `ssh`, `psql`, `nc` or `curl` on `PATH`, and bash has no
+`/dev/tcp`. For SSH with a password, use [`dilu-ssh`](#running-a-command-on-a-tailnet-host).
+For anything else, bring your own tool in the repository or through the CI runner. Use IP addresses:
+MagicDNS names do not resolve.
 
 ### TUN and proxy mode
 
@@ -358,7 +360,8 @@ the device after it goes offline.
 
 3. Remove or narrow each rule whose source is `*`, including the default allow-all, because grants
    add up. Grant `tag:ci` no `autogroup:internet` and let nothing connect to it. Add policy `tests`
-   that deny `tag:ci` the ports it must not reach, such as SSH.
+   that deny `tag:ci` the ports it must not reach, such as SSH on every host and port you did not
+   grant.
 4. Reuse the existing OAuth client whose secret is in Bitwarden as `TAILSCALE_OAUTH_CLIENT_SECRET`. Add `tag:ci` to its tags; it needs the `auth_keys` write scope. dilu-env always asks for `tag:ci`, never the VM's tags.
 5. Create a machine account for CI that no other workflow uses, and give it read access to the project that holds `TAILSCALE_OAUTH_CLIENT_SECRET` and the projects a joined job needs, including the Loki keys. Never add the key to the project that holds `DOCKERHUB_TOKEN`. The account can read every secret in those projects, and the OAuth secret can mint keys for every tag the client holds, including the VM's. A leak from CI therefore reaches as far as the VM's credentials do.
 6. In GitHub, create the environment `tailnet` with a deployment policy that allows the branch `main`
@@ -383,6 +386,124 @@ To go back to an older image, keep this order:
 1. Remove the key from each consumer's `DILU_KEYS`, or disable the job.
 2. Remove the CI machine account's read access to the project that holds the secret. Do not delete the secret: VM setup uses it.
 3. Pin each consumer to the previous digest.
+
+## Running a command on a tailnet host
+
+`dilu-ssh` runs one command over password SSH on a tailnet host whose public key you pin. It streams
+stdin to the command, keeps stdout and stderr apart and exits with the remote status. Use it in a
+step that [joins your tailnet](#joining-your-tailnet).
+
+```yaml
+jobs:
+  health:
+    if: github.ref == 'refs/heads/main' && contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name)
+    runs-on: ubuntu-24.04
+    environment: tailnet
+    timeout-minutes: 10
+    container:
+      image: docker.io/sudtanj/dilu-runner@sha256:<digest>
+      # Proxy mode: actions/checkout writes the workspace as the runner user, and the image runs as 65532.
+      options: --user 1001
+      # TUN mode instead: --user 0 --cap-add=NET_ADMIN --device=/dev/net/tun
+    steps:
+      - uses: actions/checkout@<commit-sha>
+      - shell: dilu-env bash --noprofile --norc -euo pipefail {0}
+        env:
+          BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}
+          DILU_KEYS: "TAILSCALE_OAUTH_CLIENT_SECRET HOST_SSH_USER HOST_SSH_PASSWORD HOST_SSH_HOST_KEY HOST_TAILSCALE_IP HOST_SSH_PORT?"
+          DILU_TAILNET: "1"
+        run: |
+          DILU_SSH_PASSWORD=$HOST_SSH_PASSWORD DILU_SSH_HOST_KEY=$HOST_SSH_HOST_KEY \
+            dilu-ssh --host "$HOST_TAILSCALE_IP" --port "${HOST_SSH_PORT:-22}" \
+            --user "$HOST_SSH_USER" --command 'bash -s' < scripts/health.sh
+      # Add the `if: always()` step from "Cancelled jobs" here, unchanged.
+```
+
+The step maps your `HOST_SSH_*` keys to the two variables with assignments because `dilu-env` does
+not load Bitwarden keys that start with `DILU_`. With `dilu-env --` outside a `shell:` line, put the
+same assignments inside `bash -c`.
+
+The flags are `--host`, `--port`, `--user` and `--command`. Give each at most once. `--host` takes an
+IPv4 or IPv6 address without a zone, and `--port` is 1 to 65535 (default 22). `--user` and
+`--command` must be non-empty. The command runs as an SSH `exec` request without a PTY. Redirect
+`</dev/null` when it reads nothing, because `dilu-ssh` forwards stdin until EOF. There is no password
+flag.
+
+| Variable | Required | Value |
+|---|---|---|
+| `DILU_SSH_PASSWORD` | yes | the password, sent byte for byte |
+| `DILU_SSH_HOST_KEY` | yes | the server's public key, one line, no options and no certificate |
+| `ALL_PROXY` | no | `dilu-env` sets it in proxy mode; anything but `socks5://` or `socks5h://` on a loopback address with a port exits 200 |
+
+To get the pin, run `cat /etc/ssh/ssh_host_ed25519_key.pub` on the host's console or in a session you
+already trust, and store that one line as `HOST_SSH_HOST_KEY`. After a reinstall or a key rotation
+you get exit 202 until you store the new line.
+
+| Code | Meaning |
+|---|---|
+| 0 to 199 | the remote status, unchanged |
+| 200 | usage: bad flag, or a missing or malformed variable |
+| 201 | auth: password refused, or the server offers no password authentication |
+| 202 | hostkey: the server key does not match the pin |
+| 203 | tunnel: could not connect (10 s per attempt, 2 s apart, 30 s in total) |
+| 204 | ssh: handshake (15 s limit), session or exec failed before the command ran |
+| 205 | status: the command ended without a status, or reported 200 or above |
+| 206 | lost: the connection dropped, stdin failed or a signal arrived after the command started |
+| 207 | internal: a bug |
+| 128+N | a signal arrived before the command started |
+
+Each tool failure prints `dilu-ssh: error[CLASS]: DETAIL`, and a nonzero remote status prints
+`dilu-ssh: remote exit N`. The command itself has no time limit, so set `timeout-minutes` on the job.
+
+### Reading the result
+
+For monitoring, have your script exit with 0 to 63. Count a run as a result only when it exits in that
+range and prints no `dilu-ssh: error[` or `dilu-ssh: interrupted` line. Treat every other outcome as
+unknown: 127, 128+N, the codes of `dilu-env` (64 to 70) and of `dilu-ssh`, and a run that never
+happened. A `remote exit N` line tells you the status came from the host and not from `dilu-env`.
+With Loki shipping on, those lines are in Loki alone and you have the code to go by. The range
+excludes `dilu-env`'s and the tool's own codes, but a command in your step that fails before
+`dilu-ssh` runs can exit inside it.
+
+### Before the first run
+
+On the host:
+
+- `sshd` has `PasswordAuthentication yes`. A server that offers only `keyboard-interactive` gives
+  exit 201.
+- The account is not root and has a distinctive name. `dilu-env` masks values of 4 characters or
+  more, so a user such as `root` or `dilu` also turns into `***` inside the `dilu-ssh:` lines.
+- Tailscale SSH is off, or `sshd` listens on another port. Add no `ssh` rule to your policy.
+
+In your tailnet and Bitwarden:
+
+- Grant `tag:ci` that one host and SSH port, and narrow any policy test that denies it. Every job
+  that joins with this OAuth client gets the grant, because they share `tag:ci`.
+- Keep the `HOST_*` secrets in a Bitwarden project that the tailnet machine account alone reads.
+- Use a dedicated unprivileged account on the host and remove default passwords. A read-only script
+  does not limit what the account can do.
+
+In the consumer repository:
+
+- A public repository must have [Loki shipping](#shipping-logs-to-grafana-cloud-loki) on. Before the
+  real script, run `--command true </dev/null` and check for the
+  `dilu-env: output goes to Grafana Loki only` line.
+- Run the workflow from `main` only, under an environment with a `main` branch policy. Do not use
+  `pull_request_target`, or a `workflow_run` that runs pull request code, and take scripts from the
+  trusted ref.
+- Add the [cleanup step for cancelled jobs](#cancelled-jobs) and set `timeout-minutes`.
+
+### Limits of `dilu-ssh`
+
+- It tries password authentication once. It has no keys, `keyboard-interactive`, PTY, port
+  forwarding or file copy.
+- `--host` takes an address, not a name, and there is no `known_hosts` file or trust on first use.
+- It retries the connect and nothing after it. If the connection drops while a script streams into
+  `bash -s`, the host may run part of it, so wrap the script in `main() { ...; }; main`.
+- Remote output is as trustworthy as the host. Lines that start with `::` are runner commands on
+  GitHub Actions, so have the script print its own prefixed lines and nothing else.
+- Older images have no `dilu-ssh`. To roll back, disable the consumer step first, and never pin an
+  image without the tailnet join while a step sets `DILU_TAILNET`.
 
 ## Limits
 
@@ -413,13 +534,13 @@ To go back to an older image, keep this order:
 - Trivy does not see the static curl or the OpenSSL inside it. Bump `CURL_VERSION` and the pinned
   apk versions in the Dockerfile on security releases.
 - Trivy does not scan the golang build images. Bump their digests on Go security releases; Dependabot
-  proposes the digests and the three Go modules in `cmd/dilu-gcp-ssh/go.mod`.
+  proposes the digests and the Go modules in `cmd/dilu-gcp-ssh/go.mod` and `cmd/dilu-ssh/go.mod`.
 - Dependabot proposes only `tailscale.com` bumps in `image/tailscale`. When a fixable critical Trivy
   finding in an indirect module such as `golang.org/x/net` or `gvisor.dev/gvisor` blocks a release,
   bump it by hand: run `go get <module>@<version>` and `go mod tidy` in `image/tailscale`, then commit
   `go.mod` and `go.sum`.
 - A red `gofmt`, `go vet`
-  or Go test fails the `Build` step: read the `gotest` RUN output. `govulncheck` and a `-race` test run
+  or Go test fails the `Build` step: read the `gotest` or `sshtest` RUN output. `govulncheck` and a `-race` test run
   are the `gocheck` job, which `build` waits for, so a new advisory blocks a release. The
   `govulncheck` version is pinned in that job's `go run ...@v1.11.0` line, which Dependabot cannot
   see: bump it by hand.
@@ -447,8 +568,8 @@ make check-tailscale-sum  # a wrong go.sum fails the image build
 fails without it when `CI=true`. No dilu workflow joins a tailnet: the real join is checked in the
 repository that consumes the image.
 
-`make image` also runs the Go checks for `dilu-gcp-ssh` (`gofmt`, `go vet`, `go test`)
-in a build stage, so a Go failure fails the build. `govulncheck` and `go test -race` run in the
+`make image` also runs the Go checks for `dilu-gcp-ssh` and `dilu-ssh` (`gofmt`, `go vet`, `go test`)
+in build stages, so a Go failure fails the build. `govulncheck` and `go test -race` run in the
 `gocheck` job of the release workflow. There is no separate `make` target for them.
 
 The release workflow (`.github/workflows/release.yml`) runs the same targets, scans the image with
