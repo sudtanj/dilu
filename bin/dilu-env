@@ -23,7 +23,7 @@ mask_tailnet() {
 	local LC_ALL=C at=0 count=0 rest out='' piece re lead addr pre
 	# Groups: what is before the match, the character before it, what gets replaced. The greedy first
 	# group gives the last match, so the text before it needs no second search.
-	local name='^(.*)([^A-Za-z0-9_.-]|[^A-Za-z0-9_-]\.)(([A-Za-z0-9_-]+\.)+[Tt][Ss]\.[Nn][Ee][Tt])[^A-Za-z0-9_-]'
+	local name='^(.*)([^A-Za-z0-9_.-]|[^A-Za-z0-9_-]\.)(([A-Za-z0-9_-]+\.)+[Tt][Ss]\.[Nn][Ee][Tt])([^A-Za-z0-9_-]|-[^A-Za-z0-9])'
 	local v4='^(.*)([^0-9.]|[^0-9]\.)(100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+)([^0-9.]|\.[^0-9])'
 	local v6='^(.*)(.)([Ff][Dd]7[Aa]:115[Cc]:[Aa]1[Ee]0([0-9A-Fa-f:]|\.[0-9])*)'
 	while ((at < ${#line})); do
@@ -66,7 +66,7 @@ mask_line() {
 	for v in "${masks[@]}"; do
 		line=${line//"$v"/***}
 	done
-	if ((ts)); then mask_tailnet; fi
+	if ((ts_on)); then mask_tailnet; fi
 }
 
 mask_stream() {
@@ -284,7 +284,7 @@ ts_watchdog() {
 	# Trapped, not ignored: an ignored signal would stay ignored in tailscaled.
 	trap : INT TERM HUP PIPE
 	# Job control notices about the processes it kills would reach the console; only the warning may.
-	local err idle pid='' daemon='' sock='' port='' used=' ' flags=() status='failed daemon' end rc try
+	local err idle pid='' daemon='' sock='' port='' used=' ' flags=() status='failed daemon' end rc try tried=0
 	exec {err}>&2 2>/dev/null {idle}<> <(:)
 	unset -v "${names[@]}" loki_url loki_user loki_token masks line v
 	end=$((${EPOCHREALTIME/[.,]/} + 60000000))
@@ -315,6 +315,7 @@ ts_watchdog() {
 				${ts_netfilter:+"$ts_netfilter"}) </dev/null >/dev/null 2>&1 &
 			pid=$!
 			set +m
+			tried=1
 			ts_poll "$pid" "$end" 0
 			rc=$?
 			if ((rc)); then
@@ -342,10 +343,11 @@ ts_watchdog() {
 	unset -v ts_key
 	printf '%s\n' "$status"
 	while read -r line; (($? != 1)); do :; done
-	if [[ $status == joined* ]]; then
+	# Log out whenever up may have registered the device; only a joined step warns.
+	if [[ $status == joined* ]] || { ((tried)) && kill -0 "$daemon"; }; then
 		ts_spawn tailscale "--socket=$sock" logout
 		ts_poll "$pid" $((${EPOCHREALTIME/[.,]/} + 10000000)) "$idle" || kill -KILL -- "-$pid"
-		if ! wait "$pid"; then
+		if ! wait "$pid" && [[ $status == joined* ]]; then
 			printf 'dilu-env: warning: tailnet logout failed\n' >&"$err"
 			printf 'warn\n'
 		fi
@@ -539,13 +541,13 @@ if [[ ${1:-} == --dilu-run ]]; then
 		ship=1
 	fi
 	# A job can export these lower-case names; none may stay exported.
-	unset ts ts_key ts_sig ts_wd ts_st ts_mode ts_port ts_netfilter ts_note ts_at
-	ts=0 ts_key='' ts_sig=0 ts_wd='' ts_st='' ts_mode='' ts_port='' ts_netfilter='' ts_note=() ts_at=()
+	unset ts_on ts_key ts_sig ts_wd ts_st ts_mode ts_port ts_netfilter ts_note ts_at
+	ts_on=0 ts_key='' ts_sig=0 ts_wd='' ts_st='' ts_mode='' ts_port='' ts_netfilter='' ts_note=() ts_at=()
 	if [[ ${DILU_TS:-} == 1 ]]; then
 		{ IFS= read -r ts_key; } 2>/dev/null <&9 || die "tailnet handoff failed" 70
 		[[ -n $ts_key ]] || die "tailnet handoff failed" 70
 		exec 9<&-
-		ts=1
+		ts_on=1
 	fi
 	unset DILU_TS
 	masks=()
@@ -557,7 +559,7 @@ if [[ ${1:-} == --dilu-run ]]; then
 	done
 	if ((ship && ${#loki_token} >= 4)); then masks+=("$loki_token"); fi
 	# The command never gets the Tailscale key, so it is masked here and not registered with ::add-mask::.
-	if ((ts)); then masks+=("$ts_key"); fi
+	if ((ts_on)); then masks+=("$ts_key"); fi
 	# Longest first, so masking a short secret never leaves part of a longer one exposed.
 	for ((i = 1; i < ${#masks[@]}; i++)); do
 		for ((j = i; j > 0 && ${#masks[j]} > ${#masks[j - 1]}; j--)); do
@@ -589,11 +591,11 @@ if [[ ${1:-} == --dilu-run ]]; then
 	fi
 	warn_us=${EPOCHREALTIME/[.,]/}
 	# Before the maskers start, so tailscaled never holds one of their pipes.
-	if ((ts)); then ts_join; fi
+	if ((ts_on)); then ts_join; fi
 	# The status of each stage must survive: the stdout masker comes from PIPESTATUS, the stderr masker
 	# (a process substitution on fd 4) from wait, so neither can be confused with the command's code.
 	set +e +o pipefail
-	if ((!ts)); then
+	if ((!ts_on)); then
 		exec 4> >(mask_stream stderr >&2)
 		errpid=$!
 		# Only the command gets its soft core limit back, after this subshell drops the Loki credentials
@@ -701,6 +703,8 @@ unset BASH_ENV ENV
 exports=$(/usr/local/bin/bws run --no-inherit-env --shell "$0" -- "--dilu-dump ${keys[*]}") || exit
 unset BWS_ACCESS_TOKEN
 eval "$exports"
+# A job can export the name, which would hand COMMAND the dump.
+unset exports
 # Succeeds when shipping is on; none of the three keys means off, one or two is an error.
 loki_check() {
 	local LC_ALL=C k n=0 missing=()

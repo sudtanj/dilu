@@ -16,7 +16,9 @@ image:
 TEST_RUN = docker run --rm -v "$(CURDIR)/tests:/t:ro" -v "$(CURDIR)/tests/fake/bws:/usr/local/bin/bws:ro" \
 	-v "$(CURDIR)/tests/fake/curl:/usr/local/libexec/dilu/curl:ro" \
 	-v "$(CURDIR)/tests/fake/tailscale:/usr/local/libexec/dilu/tailscaled:ro" \
-	-v "$(CURDIR)/.github/workflows:/.github/workflows:ro"
+	-v "$(CURDIR)/.github/workflows:/.github/workflows:ro" \
+	-v "$(CURDIR)/README.md:/README.md:ro" \
+	-v "$(CURDIR)/docs/plans/tailscale/spec.md:/docs/plans/tailscale/spec.md:ro"
 
 # Runs the suite inside the image, then the TUN tests as root and as the image's user.
 test: check-tun-device

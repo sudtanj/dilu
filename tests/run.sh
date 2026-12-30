@@ -1884,8 +1884,13 @@ joinfail 'daemon exits early' 'daemon did not start' 5 FAKE_TS_DAEMON_EXIT=alway
 joinfail 'up exits 1' 'tailscale up exit 1' 1 FAKE_TS_UP_EXIT=1
 joinfail 'up exits 3' 'tailscale up exit 3' 1 FAKE_TS_UP_EXIT=3
 ts_count logout
+((n == 1 && ts_ok))
+ck $? "ts-AC7: a failed up is followed by one logout"
+joinfail 'up exits 1, logout fails' 'tailscale up exit 1' 1 FAKE_TS_UP_EXIT=1 FAKE_TS_LOGOUT=fail
+joinfail 'daemon never runs up' 'daemon did not start' 5 FAKE_TS_DAEMON_EXIT=always
+ts_count logout
 ((n == 0 && ts_ok))
-ck $? "ts-AC7: no logout and no logout warning after a failed join"
+ck $? "ts-AC7: no logout when up was never started"
 
 ts_run FAKE_TS_DAEMON_EXIT=1 -- bash -c 'echo ran'
 ts_count start
@@ -2021,7 +2026,8 @@ for sig in INT TERM HUP; do
 			want=$((128 + signum[$sig]))
 			ok=0
 			if ! { [[ $reached == 0 && $code == "$want" && $took -le 15000 && $cmd_gone == 1 && $stops == 1 ]] && no_ts_proc; }; then ok=1; fi
-			if [[ $when == command ]]; then ((logouts == 1)) || ok=1; else ((n == 0)) || ok=1; fi
+			((logouts == 1)) || ok=1
+			[[ $when == command ]] || ((n == 0)) || ok=1
 			ck $ok "$name: exit $want within 15 s, command ended, daemon stopped (${took}ms stops=$stops logouts=$logouts)"
 		done
 	done
@@ -2161,6 +2167,8 @@ m 13 "$h." '***.'
 m 13 'example-tail.ts.net' '***'
 m 13 "https://$h:8080/p" 'https://***:8080/p'
 m 13 "($h),\"$h\"" '(***),"***"'
+m 13 "$h->x" '***->x'
+m 13 "$h- $h-." '***- ***-.'
 m 13 'example.ts.network' 'example.ts.network'
 m 13 'ts.net' 'ts.net'
 m 13 'host.ts.net-x host.ts.net_x' 'host.ts.net-x host.ts.net_x'
@@ -2214,7 +2222,29 @@ want=${want//\"/\\\"}
 [[ $so == "$want" && $con != *"$h"* ]]
 out="${so:0:300}" ck $? "ts-AC25: the Loki stdout stream carries the same masked lines"
 
-# A 131065 byte line of matches must be masked within 5 seconds.
+# A long line is masked in pieces: matches around the first cut at offset 1024 and a later one.
+long_in=() long_want=()
+for at_ in 1014 1016 1020 1023 1024 1025 1030; do
+	pad='ab '
+	while ((${#pad} < at_)); do pad+=$pad; done
+	pad="${pad:0:at_ - 1} "
+	long_in+=("${pad}100.64.0.1 $h ${pad}fd7a:115c:a1e0::1 end")
+	long_want+=("${pad}*** *** ${pad}*** end")
+done
+# An unbroken run over 4 KiB: hidden whole with a match, unchanged without one.
+run_=a
+while ((${#run_} < 5000)); do run_+=$run_; done
+long_in+=("$run_:100.64.0.1" "$run_:100.1.2.3")
+long_want+=('***' "$run_:100.1.2.3")
+ts_run -- bash -c "$print_args" _ "${long_in[@]}"
+got=()
+mapfile -t got <<<"$out"
+for ((i = 0; i < ${#long_in[@]}; i++)); do
+	[[ ${got[0]-} == "$tsline" && ${got[i + 1]-} == "${long_want[i]}" ]]
+	out="got ${#got[i + 1]} characters" ck $? "ts-AC25: long line $i (${#long_in[i]} characters) prints exactly as expected"
+done
+
+# A 131000 byte line of matches must be masked within 5 seconds.
 for unit in '100.64.0.1 ' 'fd7a:115c:a1e0::1 ' 'h.example-tail.ts.net '; do
 	for mode in plain ship; do
 		name="ts-AC25: a 128 KiB line of '$unit' ($mode)"
@@ -2297,6 +2327,14 @@ for src in job secrets; do
 	ck $? "ts-AC16: lower-case internals and TS_* from the $src are ignored"
 done
 
+ts_run exports=1 -- bash -c 'echo "exports=${exports-unset}"; declare -p | while IFS= read -r l; do if [[ $l == *"tskey-""client-"* || $l == *"ts_""key="* ]]; then echo LEAK; fi; done'
+[[ $code == 0 && $out == "$tsline"$'\n''exports=unset' ]]
+ck $? "ts-AC5: a job's exported 'exports' does not hand the command the dump or the key"
+
+ts_run ts=job-value -- bash -c 'echo "ts=${ts-unset}"'
+[[ $code == 0 && $out == "$tsline"$'\n''ts=job-value' ]]
+ck $? "ts-AC16: a job variable named ts reaches the command"
+
 # --- ts-AC24: the join lines reach the dilu stream ---
 # shipped_line TEXT [ENV...]
 shipped_line() {
@@ -2353,13 +2391,34 @@ wants() {
 	[[ -z $absent ]]
 	code=- out="missing:$absent" ck $? "$label"
 }
+# snippet FILE: sets $snip to the cleanup step, every line from '- if: always()' to its last, unindented.
+snippet() {
+	local l on=0
+	snip=''
+	while IFS= read -r l; do
+		l=${l#"${l%%[![:space:]]*}"}
+		[[ $l != '- if: always()' ]] || on=1
+		((on)) || continue
+		snip+=$l$'\n'
+		[[ $l != 'if ((n)); then read -r -t 15 <> <(:) || true; fi' ]] || return 0
+	done <"$1"
+	snip=''
+}
+snippet "$here/../docs/plans/tailscale/spec.md"
+spec_snip=$snip
+for f in README.md .github/workflows/release.yml; do
+	snippet "$here/../$f"
+	[[ -n $spec_snip && $snip == "$spec_snip" ]]
+	code=- out="${snip:0:200}" ck $? "ts-AC10: $f has the spec's cleanup step"
+done
+
 if [[ -r $wf ]]; then
 	job tailnet-smoke
 	smoke=$blk
 	wants "ts-AC21: tailnet-smoke: main-only push, tailnet environment, one job per mode" \
 		'name: tailnet-smoke (${{ matrix.mode }})' 'needs: build' "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" \
 		'environment: tailnet' 'timeout-minutes: 10' 'fail-fast: false' 'mode: proxy' 'mode: tun' '--user 1001' \
-		'--user 0 --cap-add=NET_ADMIN --device=/dev/net/tun' '${{ needs.build.outputs.ref }}'
+		'--user 0 --cap-add=NET_ADMIN --device=/dev/net/tun' '${{ needs.build.outputs.run_ref }}'
 	wants "ts-AC21: tailnet-smoke: dedicated token, only the Tailscale key, leaves and checks the output and memory" \
 		'BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}' $'DILU_KEYS: TAILSCALE_CI_OAUTH_SECRET\n' \
 		'shell: bash --noprofile --norc -euo pipefail {0}' 'dilu-env bash' 'tailnet joined' 'logout' 'VmHWM'
