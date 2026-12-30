@@ -53,6 +53,8 @@ runs | workflows/release.yml/runs)
 	fi
 	for p in "${params[@]}"; do
 		k=${p%%=*} v=${p#*=}
+		# $v in the filters below is a jq variable.
+		# shellcheck disable=SC2016
 		case $k in
 		branch) f='.head_branch == $v' ;;
 		event) f='.event == $v' ;;

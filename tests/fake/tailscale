@@ -162,7 +162,7 @@ done
 
 # Succeeds when the daemon behind the socket is running.
 connected() {
-	local pid= i k v
+	local pid='' i k v
 	for ((i = 0; i < 20; i++)); do
 		read -r pid 2>/dev/null <"$sock" && break
 		nap 0.05

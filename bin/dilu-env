@@ -283,8 +283,7 @@ ts_watchdog() {
 				break
 			fi
 			# A daemon that could not bind its port dies just after up fails: give it 0.5 s.
-			ts_poll "$daemon" $((${EPOCHREALTIME/[.,]/} + 500000)) "$idle"
-			if (($?)); then
+			if ! ts_poll "$daemon" $((${EPOCHREALTIME/[.,]/} + 500000)) "$idle"; then
 				status="failed up $rc"
 				break
 			fi
@@ -298,8 +297,7 @@ ts_watchdog() {
 	while read -r line; (($? != 1)); do :; done
 	if [[ $status == joined* ]]; then
 		ts_spawn tailscale "--socket=$sock" logout
-		ts_poll "$pid" $((${EPOCHREALTIME/[.,]/} + 10000000)) "$idle"
-		if (($?)); then kill -KILL -- "-$pid"; fi
+		ts_poll "$pid" $((${EPOCHREALTIME/[.,]/} + 10000000)) "$idle" || kill -KILL -- "-$pid"
 		if ! wait "$pid"; then
 			printf 'dilu-env: warning: tailnet logout failed\n' >&"$err"
 			printf 'warn\n'
@@ -349,6 +347,7 @@ ts_join() {
 	coproc TS_WD { ts_watchdog "$id"; }
 	# Plain copies of the pipe ends: bash drops the coprocess ones as soon as it exits.
 	exec {ts_wd}>&"${TS_WD[1]}" {ts_st}<&"${TS_WD[0]}"
+	# shellcheck disable=SC1083,SC2093
 	exec {TS_WD[1]}>&- {TS_WD[0]}<&-
 	end=$((EPOCHSECONDS + 65))
 	while ((!ts_sig && EPOCHSECONDS < end)); do
@@ -675,7 +674,7 @@ fi
 unset DILU_LOKI_URL DILU_LOKI_USER DILU_LOKI_TOKEN warns
 if [[ -v ts_key ]]; then
 	# A subshell, so the byte-based LC_ALL=C does not reach the command.
-	(LC_ALL=C && [[ $ts_key == tskey-client-?* && $ts_key != *['?'[:space:]]* ]]) || die "TAILSCALE_CI_OAUTH_SECRET is invalid" 65
+	(LC_ALL=C && [[ $ts_key == tskey-client-?* && $ts_key != *[[:space:]?]* ]]) || die "TAILSCALE_CI_OAUTH_SECRET is invalid" 65
 	exec 9< <(printf '%s\n' "$ts_key")
 	export DILU_TS=1
 	unset ts_key
