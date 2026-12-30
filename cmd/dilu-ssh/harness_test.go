@@ -7,6 +7,7 @@
 // Chosen here because the plan names no identifier:
 //   const defaultConnectBudget, defaultSetupTimeout time.Duration
 // The app must work with all its duration fields zero, and execute must not need abort to be set.
+
 package main
 
 import (

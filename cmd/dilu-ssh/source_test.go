@@ -15,17 +15,17 @@ import (
 var bannedSelectors = map[string]bool{
 	"golang.org/x/crypto/ssh.InsecureIgnoreHostKey": true,
 	"golang.org/x/net/proxy.FromEnvironment":        true,
-	"os.Environ":      true,
-	"os.ExpandEnv":    true,
-	"os.Expand":       true,
-	"os.Setenv":       true,
-	"os.Unsetenv":     true,
-	"os.Create":       true,
-	"os.CreateTemp":   true,
-	"os.WriteFile":    true,
-	"os.OpenFile":     true,
-	"syscall.Environ": true,
-	"syscall.Getenv":  true,
+	"os.Environ":                                    true,
+	"os.ExpandEnv":                                  true,
+	"os.Expand":                                     true,
+	"os.Setenv":                                     true,
+	"os.Unsetenv":                                   true,
+	"os.Create":                                     true,
+	"os.CreateTemp":                                 true,
+	"os.WriteFile":                                  true,
+	"os.OpenFile":                                   true,
+	"syscall.Environ":                               true,
+	"syscall.Getenv":                                true,
 }
 
 var bannedImports = map[string]bool{"os/exec": true, "plugin": true, "io/ioutil": true}
