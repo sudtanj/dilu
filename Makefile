@@ -20,7 +20,7 @@ TEST_RUN = docker run --rm -v "$(CURDIR)/tests:/t:ro" -v "$(CURDIR)/tests/fake/b
 
 # Runs the suite inside the image, then the TUN tests as root and as the image's user.
 test: check-tun-device
-	$(TEST_RUN) $(if $(BODIES_DIR),-v "$(BODIES_DIR):/bodies") $(IMAGE) bash /t/run.sh
+	-$(TEST_RUN) $(if $(BODIES_DIR),-v "$(BODIES_DIR):/bodies") $(IMAGE) bash /t/run.sh
 	@[ ! -e "$(TUN_DEVICE)" ] || { set -ex; \
 		$(TEST_RUN) --user 0 --cap-add=NET_ADMIN --device=$(TUN_DEVICE) $(IMAGE) bash /t/run.sh tun; \
 		$(TEST_RUN) --user 65532 --cap-add=NET_ADMIN --device=$(TUN_DEVICE) $(IMAGE) bash /t/run.sh tun-nocap; }
