@@ -12,8 +12,11 @@ The image contains a distroless Debian base (glibc), a static bash 5.3 built wit
 history, completion or `/dev/tcp`, the `bws` CLI, `dilu-env`, a `tail` keepalive shim, a static busybox `tar` built with only the tar applet
 (gzip included), so `actions/checkout` can unpack the repo without git, and a static HTTPS-only
 curl at `/usr/local/libexec/dilu/curl` that only `dilu-env` uses, and `dilu-gcp-ssh`, a static Go binary
-that runs a command on a GCP VM over IAP SSH. It has no package manager and no
+that runs a command on a GCP VM over IAP SSH. It also holds Tailscale (one binary for `tailscaled`
+and `tailscale`, under `/usr/local/libexec/dilu/`) so a step can [join your tailnet](#joining-your-tailnet).
+It has no package manager and no
 coreutils, and steps have no `curl` or `wget` on `PATH`. It runs as `nonroot` (uid 65532).
+The image is 72,596,495 bytes uncompressed; the build fails above 96 MiB.
 
 ## How it works
 
@@ -27,7 +30,8 @@ dilu-env -- ./deploy.sh
 `dilu-env` loads every secret the machine account can read and exports each one under its
 Bitwarden key, so a secret keyed `DB_PASSWORD` becomes `$DB_PASSWORD`. It removes
 `BWS_ACCESS_TOKEN` from the environment and replaces secret values with `***` in the command's
-stdout and stderr. On GitHub Actions it also registers each value with `::add-mask::`.
+stdout and stderr. On GitHub Actions it also registers each value with `::add-mask::`. The Loki keys
+and the [Tailscale key](#joining-your-tailnet) are the exception: your command never receives them.
 
 Keys must be upper-case (`[A-Z][A-Z0-9_]*`). `dilu-env` skips, with a warning, lower-case keys,
 the `BWS_`, `DILU_`, `BASH_` and `LD_` prefixes, and variables bash itself uses, such as `HOME`,
@@ -193,6 +197,188 @@ Limits of `dilu-gcp-ssh`:
 - With Loki shipping on, the tool's error lines go to Loki and the console shows the pointer line.
 - The binary disables core dumps and same-user reads of its memory.
 
+## Joining your tailnet
+
+A step that loads the secret `TAILSCALE_CI_OAUTH_SECRET` from Bitwarden is on your tailnet while its
+command runs. `dilu-env` joins as a throwaway `tag:ci` device, runs your command and logs out when
+the command ends or fails. If the join fails, your command does not run (exit 69). The command never
+receives the secret. Do the [owner setup](#owner-setup) first.
+
+```yaml
+jobs:
+  migrate:
+    if: github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
+    runs-on: ubuntu-24.04
+    environment: tailnet
+    container:
+      image: docker.io/sudtanj/dilu-runner@sha256:<digest>
+      options: --user 0 --cap-add=NET_ADMIN --device=/dev/net/tun
+    steps:
+      - uses: actions/checkout@<commit-sha>
+      - shell: dilu-env bash --noprofile --norc -euo pipefail {0}
+        env:
+          BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}
+          DILU_KEYS: "TAILSCALE_CI_OAUTH_SECRET DB_HOST DB_PASSWORD"
+        run: ./migrate.sh # DB_HOST holds a 100.x address
+      # Add the cleanup step from "Cancelled jobs" here.
+```
+
+`dilu-env` joins when `DILU_KEYS` lists the key, or when `DILU_KEYS` is empty and the machine
+account can read the key. In the second case every step that uses that account joins, so list your
+keys. A job variable named `TAILSCALE_CI_OAUTH_SECRET` is removed and never triggers a join. A value
+that does not start with `tskey-client-`, or holds `?` or whitespace, exits 65.
+
+The image has no client such as `ssh`, `psql`, `nc` or `curl` on `PATH`, and bash has no `/dev/tcp`.
+Bring your own tool in the repository or through the CI runner. Use IP addresses: MagicDNS names do
+not resolve.
+
+### TUN and proxy mode
+
+Use TUN mode to reach raw tailnet IPs with any tool. The `options:` line above enables it, at the
+cost of running every step of the job as root. After a run, look for
+`dilu-env: tailnet joined (tun)`. The image runs as uid 65532, so without `--user 0` the capability
+has no effect and the step joins in proxy mode.
+
+`dilu-env` picks TUN mode when `/dev/net/tun` opens read-write and the process has `CAP_NET_ADMIN`.
+If the join then fails, the step fails without trying proxy mode.
+
+Otherwise the join line reads `(proxy)`. `tailscaled` serves SOCKS5 and HTTP proxies on one
+`127.0.0.1` port, and `dilu-env` sets `ALL_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (upper
+and lower case) for your command. It replaces the job's own proxy variables with a warning and keeps
+your `NO_PROXY` entries. Tools that ignore these variables, such as raw TCP clients, most database
+drivers, OpenSSH without a `ProxyCommand` and Node's built-in client by default, cannot reach the
+tailnet in this mode.
+
+### Who else can reach the tailnet
+
+Trust all code that ran earlier in the job with the key. A process of the same user can read
+`BWS_ACCESS_TOKEN` or the key, and in a root (TUN) job it can replace `dilu-env`, `bws` or
+`tailscale`. While the step runs, the job's whole network namespace can reach the tailnet: the proxy
+has no password, and on a host-network or Kubernetes runner other containers share that loopback. A
+compromised dependency inside a joined step can reach each granted port and send out the step's other
+secrets.
+
+So give joined steps their own job. Put at most a SHA-pinned checkout before them, install no
+dependencies (`npm ci`, `pip install` and the like) before or in them, and use no other third-party
+actions. A TUN step also needs its own job.
+
+For any job that names the key or `TAILNET_BWS_ACCESS_TOKEN`, or declares the `tailnet` environment:
+
+- use the `if:` line from the example, so only trusted events on `main` run it;
+- declare `environment: tailnet` and take `BWS_ACCESS_TOKEN` on joined steps from
+  `secrets.TAILNET_BWS_ACCESS_TOKEN`;
+- do not run it on a self-hosted runner;
+- set a non-empty `DILU_KEYS` on every `dilu-env` step;
+- keep [Loki shipping](#shipping-logs-to-grafana-cloud-loki) on if the repository is public.
+
+`dilu-env` cannot check these: it does not know what triggered the job, and a branch can edit its own
+workflow. The environment's `main`-only branch policy is the control that holds.
+
+### Cancelled jobs
+
+GitHub does not forward a cancel or a `timeout-minutes` signal into a container step, so the command
+can keep running, still joined, until the container is removed. Add this step directly after each
+joined step:
+
+```yaml
+- if: always()
+  shell: bash --noprofile --norc {0}
+  run: |
+    n=0
+    for f in /proc/[0-9]*/cmdline; do
+      mapfile -d '' a 2>/dev/null <"$f" || continue
+      if [[ " ${a[*]} " == *"/dilu-env --dilu-run "* ]]; then p=${f%/cmdline}; kill -TERM "${p#/proc/}" && n=1; fi
+    done
+    if ((n)); then read -r -t 15 <> <(:) || true; fi
+```
+
+After a normal exit no process matches and the step returns at once. A destroyed runner skips all
+cleanup; Tailscale removes the ephemeral device some time after it goes offline, typically 30 to 60
+minutes. A background process your command leaves behind loses the tailnet when the step ends.
+
+### What is masked
+
+In a joined step, `dilu-env` also writes `***` over `*.ts.net` names (including `*.example.ts.net`
+forms) and addresses in `100.64.0.0/10` and `fd7a:115c:a1e0::/48`, on the console and in Loki. A
+line with more than 256 matches, or an unbroken run over 4 KiB that holds a match, becomes `***` as a
+whole.
+
+Short device names and login emails, which `tailscale status` prints, are not masked. GitHub prints
+`run:` and `env:` before `dilu-env` starts, so write no tailnet name or address in workflow files.
+Public repositories must keep Loki shipping on.
+
+### Troubleshooting
+
+`dilu-env` discards the output of `tailscale` and `tailscaled`, so the console shows only
+`dilu-env: tailnet join failed: <reason>`.
+
+For `tailscale up exit 1`, check that:
+
+- the OAuth secret is the right one and its client has not been revoked or deleted;
+- `tag:ci` is in `tagOwners` and on the OAuth client;
+- the client has the `auth_keys` write scope;
+- Tailnet Lock is off (new CI devices are not signed);
+- Tailscale has no outage.
+
+For `timeout` (the join has 60 seconds), check Tailscale's status, the runner clock and whether the
+runner can reach the internet over HTTPS. For `daemon did not start`, check that `/tmp` is writable.
+In proxy mode, `dilu-env` tries up to 5 ports before it reports this.
+
+A `dilu-env: warning: tailnet logout failed` line does not change the exit code. Tailscale removes
+the device after it goes offline.
+
+### Owner setup
+
+1. In Tailscale Access controls, add the tag. `tag:ci` owns no other tag and appears in no `ssh` or
+   `autoApprovers` rule.
+
+   ```json
+   "tagOwners": { "tag:ci": ["autogroup:admin"] }
+   ```
+
+2. Grant only what CI needs, one named host and one port per grant:
+
+   ```json
+   "hosts": { "<service>": "<service-ip>" },
+   "grants": [
+     { "src": ["tag:ci"], "dst": ["<service>"], "ip": ["tcp:<port>"] }
+   ]
+   ```
+
+3. Remove or narrow each rule whose source is `*`, including the default allow-all, because grants
+   add up. Grant `tag:ci` no `autogroup:internet` and let nothing connect to it. Add policy `tests`
+   that deny `tag:ci` the ports it must not reach, such as SSH.
+4. Create an OAuth client with only the `auth_keys` write scope and the tag `tag:ci`. Its secret
+   starts with `tskey-client-`. Do not reuse a client that another machine uses.
+5. In Bitwarden Secrets Manager, create a new project and a new machine account for it, and add the
+   secret there as `TAILSCALE_CI_OAUTH_SECRET`. No existing machine account may read that project.
+   Never put the key in the project that holds `DOCKERHUB_TOKEN`. Give the new account read access to
+   the other projects a joined job needs, including the Loki keys.
+6. In GitHub, create the environment `tailnet` with a deployment policy that allows the branch `main`
+   only, then store the new account's token in it as `TAILNET_BWS_ACCESS_TOKEN`, never as a repository
+   secret. Do this in dilu and in each consumer repository, before any workflow names the
+   environment: GitHub creates a missing environment with no protection. For a private repository,
+   check that your GitHub plan enforces environment branch policies.
+7. Protect `main`, then check that the policy lists `main` and nothing else:
+   `gh api repos/<owner>/<repo>/environments/tailnet/deployment-branch-policies`.
+
+### Revoking access
+
+A holder of the secret can mint reusable `tag:ci` keys that outlive the client, and the client does
+not expire by itself. Delete the OAuth client, revoke each auth key it created, remove all `tag:ci`
+devices, rotate the dedicated machine account's token and delete the Bitwarden secret.
+
+### Upgrades and rollback
+
+An image without this feature does not know the key: it exports the secret to your command and joins
+nothing. Pin the new digest in a consumer before its `DILU_KEYS` names the key.
+
+To go back to an older image, keep this order:
+
+1. Remove the key from each consumer's `DILU_KEYS`, or disable the job.
+2. Delete the Bitwarden secret, or remove it from that machine account's project.
+3. Pin each consumer to the previous digest.
+
 ## Limits
 
 - Masking works line by line. A secret that a command prints split across two lines, encoded
@@ -221,8 +407,13 @@ Limits of `dilu-gcp-ssh`:
   to the console only.
 - Trivy does not see the static curl or the OpenSSL inside it. Bump `CURL_VERSION` and the pinned
   apk versions in the Dockerfile on security releases.
-- Trivy does not scan the golang build image. Bump its digest on Go security releases; Dependabot
-  proposes the digest and the three Go modules in `cmd/dilu-gcp-ssh/go.mod`. A red `gofmt`, `go vet`
+- Trivy does not scan the golang build images. Bump their digests on Go security releases; Dependabot
+  proposes the digests and the three Go modules in `cmd/dilu-gcp-ssh/go.mod`.
+- Dependabot proposes only `tailscale.com` bumps in `image/tailscale`. When a fixable critical Trivy
+  finding in an indirect module such as `golang.org/x/net` or `gvisor.dev/gvisor` blocks a release,
+  bump it by hand: run `go get <module>@<version>` and `go mod tidy` in `image/tailscale`, then commit
+  `go.mod` and `go.sum`.
+- A red `gofmt`, `go vet`
   or Go test fails the `Build` step: read the `gotest` RUN output. `govulncheck` and a `-race` test run
   are the `gocheck` job, which `build` waits for, so a new advisory blocks a release. The
   `govulncheck` version is pinned in that job's `go run ...@v1.11.0` line, which Dependabot cannot
@@ -239,11 +430,17 @@ Limits of `dilu-gcp-ssh`:
 ```bash
 make lint             # shellcheck
 make image            # docker build -t dilu-runner:dev .
-make test             # run tests/run.sh inside the image with a fake bws and curl
-make check-size       # fail above 64 MiB
+make test             # run tests/run.sh inside the image with fake bws, curl and tailscale
+make check-size       # fail above 96 MiB
 make check-curl       # curl lists only http and https, with OpenSSL
 make check-tls        # the image's curl gets HTTP 200 from https://github.com
+make check-tailscale  # the real Tailscale binary starts and proxies; needs /dev/net/tun
+make check-tailscale-sum  # a wrong go.sum fails the image build
 ```
+
+`make test` also runs the TUN tests when `/dev/net/tun` exists (`TUN_DEVICE` overrides the path), and
+fails without it when `CI=true`. On pushes to `main`, the `tailnet-smoke` job of the release workflow
+joins the real tailnet in both modes, and a `v*` tag needs that run to have passed for its commit.
 
 `make image` also runs the Go checks for `dilu-gcp-ssh` (`gofmt`, `go vet`, `go test`)
 in a build stage, so a Go failure fails the build. `govulncheck` and `go test -race` run in the

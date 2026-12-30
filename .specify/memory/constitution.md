@@ -11,9 +11,10 @@ the image carries your jobs across vendors the same way.
 
 ### I. Lightweight & Low-Resource First
 
-- The published image MUST stay under 64 MiB uncompressed. CI MUST fail a build that exceeds it.
-- Dilu MUST NOT run a daemon. The only long-lived process is the keepalive that container-job
-  vendors require, and it MUST use no CPU while idle.
+- The published image MUST NOT exceed 96 MiB uncompressed. CI MUST fail a build that does.
+- Dilu MUST NOT run a daemon, except `tailscaled`, which `dilu-env` MAY start for one step that
+  loads `TAILSCALE_CI_OAUTH_SECRET` and MUST stop before it exits. Otherwise the only long-lived
+  process is the keepalive that container-job vendors require, and it MUST use no CPU while idle.
 - Loading secrets and masking output MUST fit in a job on a 1 vCPU, 1 GB RAM host.
 
 Rationale: self-hosters run CI on free-tier and spare machines; pulling and running the image
@@ -28,6 +29,9 @@ must not crowd out the job.
 - Secrets loaded for one step MUST NOT be visible to a later step unless that step loads them
   again.
 - A process that holds a secret MUST disable core dumps: core dumps count as files.
+- `dilu-env` MUST keep `TAILSCALE_CI_OAUTH_SECRET` to itself: it passes the key to `tailscale`
+  through a pipe and MUST NOT export it or put it in a file, argument list or the environment of
+  another process.
 
 Rationale: CI vendors reuse workspaces and env files across steps; keeping secrets in process
 memory scopes them to the step that asked.
@@ -39,6 +43,7 @@ memory scopes them to the step that asked.
   (`BWS_ACCESS_TOKEN`) and the `dilu-env` command in YAML.
 - Vendor-specific behaviour (for example GitHub's `::add-mask::`) MUST be an addition that
   switches on from the vendor's own environment variables, never a requirement.
+- Tailnet TUN mode needs vendor-specific container options; proxy mode MUST need none.
 - `make lint` and `make test` MUST run the same checks locally that CI runs.
 
 Rationale: the point of Dilu is avoiding vendor lock-in; a vendor-only feature defeats it.
@@ -58,6 +63,7 @@ Rationale: a pipeline image holds deploy keys and tokens. One leaked log line ca
 - If the access token is missing or Bitwarden is unreachable or returns an error, `dilu-env` MUST
   exit non-zero without running the wrapped command. Error messages MUST name the secret key,
   never a value.
+- If joining the tailnet fails, `dilu-env` MUST exit 69 without running the wrapped command.
 - `dilu-env` MUST NOT retry by re-running the wrapped command, since that command may have side
   effects. Pipeline-level retries are the user's choice.
 - The wrapped command's exit code MUST pass through unchanged, except that `dilu-env` MUST exit 69
@@ -71,8 +77,10 @@ never starts.
 - Every feature task MUST list the exact commands that verify it: unit tests, integration tests
   and linters as they apply.
 - Verification commands MUST be deterministic: same code, same result, no reliance on network
-  timing or wall-clock luck. Unit tests MUST use a fake `bws` and a fake `curl` instead of
+  timing or wall-clock luck. Unit tests MUST use a fake `bws`, `curl` and `tailscale` instead of
   the network.
+- Exception: the tailnet join-limit test (spec AC 8), the signal tests (AC 10) and the live
+  release gate rely on wall-clock and network timing.
 - A task is complete only when its verification commands pass in CI. "Works on my machine" and
   manual inspection do not count.
 - Bug fixes MUST add a test that fails before the fix and passes after it.
@@ -87,10 +95,12 @@ Rationale: people trust this image with their credentials; that trust needs proo
   unless `DILU_KEYS` lists keys; then it MUST export only those and fail closed if one is
   missing or reserved. Machine-account project access remains the security boundary.
 - Keys MUST be upper-case variable names. `dilu-env` MUST skip keys that use the `BWS_`, `DILU_`,
-  `BASH_` or `LD_` prefixes or shadow shell variables such as `PATH`, `HOME` and `IFS`. The
+  `BASH_` or `LD_` prefixes or shadow shell variables such as `PATH`, `HOME` and `IFS`. One
   exception is `DILU_LOKI_URL`, `DILU_LOKI_USER` and `DILU_LOKI_TOKEN`: `dilu-env` MUST always load
   them when present, MUST NOT export them to the wrapped command, and MUST keep them out of every
   process environment and argument list.
+  The other exception is `TAILSCALE_CI_OAUTH_SECRET`, which `dilu-env` MUST NOT export to the
+  wrapped command (Principle II).
 - `bws` MUST exit before the wrapped command starts, so no ancestor of that command holds the
   token in its process environment.
 - The Bitwarden password manager vault (`bw`, usernames and passwords) is deferred to a later
@@ -109,7 +119,8 @@ Rationale: one place for credentials, and each step sees only the values it name
   busybox `tar` built with only the tar applet, which `actions/checkout` needs when git is absent,
   and a static curl built with only HTTP and HTTPS, at `/usr/local/libexec/dilu/curl`, off `PATH`,
   used only by `dilu-env`, and `dilu-gcp-ssh`, a static Go binary built in a golang stage pinned by
-  digest, its modules pinned and verified by `go.sum`.
+  digest, its modules pinned and verified by `go.sum`, and Tailscale: one binary for `tailscaled`
+  under `/usr/local/libexec/dilu/`, its `tailscale` symlink and its licence, built the same way.
 - Dilu MUST build bash from pinned upstream source and patches, checksum-verified, statically
   linked, stripped, with no readline, no history, no programmable completion, no network
   redirections (`/dev/tcp`, `/dev/udp`) and no loadable builtins.
@@ -117,7 +128,8 @@ Rationale: one place for credentials, and each step sees only the values it name
   `/usr/local/libexec/dilu/curl`, `sudo`, or setuid binaries.
 - Every download in the build stage MUST be pinned by version and verified by SHA-256.
 - Project tooling MUST be bash scripts or Makefile targets and MUST pass `shellcheck` in CI; the
-  one shipped Go program is `dilu-gcp-ssh`.
+  shipped Go programs are `dilu-gcp-ssh` and Tailscale, each built in a golang stage pinned by
+  digest with modules verified by `go.sum`.
 - CI MUST scan the image for known vulnerabilities; a fixable critical finding blocks release.
 
 Rationale: distroless leaves an attacker who escapes a step with almost nothing to work with.
@@ -135,13 +147,18 @@ guards against accidental use only: a command that knows the path can run it.
   The workflow MUST NOT overwrite a version tag that already exists, and MUST point a version tag
   only at the digest the smoke job passed.
 - The workflow MUST load Docker Hub credentials from Bitwarden Secrets Manager into
-  `DOCKERHUB_TOKEN` and `DOCKER_HUB_KEY` (access tokens; the user is the image namespace). The only Bitwarden credential
-  stored in GitHub is the repository secret `BWS_ACCESS_TOKEN`; the workflow finds both secrets
-  by their Bitwarden key, so GitHub holds no secret IDs.
+  `DOCKERHUB_TOKEN` and `DOCKER_HUB_KEY` (access tokens; the user is the image namespace). GitHub
+  MUST store only two Bitwarden credentials: the repository secret `BWS_ACCESS_TOKEN`, and
+  `TAILNET_BWS_ACCESS_TOKEN`, a dedicated machine account's token held by the environment `tailnet`,
+  which only `main` may use. The workflow finds each secret by its Bitwarden key, so GitHub holds no
+  secret IDs.
 - The workflow MUST pass the token to `docker login` through stdin and log out in a step that
   runs even when earlier steps fail.
 - Every third-party action MUST be pinned by full commit SHA. The workflow MUST declare minimal
   `permissions:` (`contents: read`) and MUST NOT use `pull_request_target`.
+- On pushes to `main` the workflow MUST join the real tailnet with the built image, and it MUST
+  tag a version only after that run succeeded for the same commit. Only the `tag` job MAY also
+  have `actions: read`.
 
 Rationale: one pipeline builds what users run, so a release is reproducible from a commit, and
 the Docker Hub token rotates in Bitwarden, not in GitHub.
@@ -151,7 +168,7 @@ the Docker Hub token rotates in Bitwarden, not in GitHub.
 In scope for v1: the `sudtanj/dilu-runner` image (linux/amd64) with static bash, `bws` and
 `dilu-env`; shipping each step's masked output to Grafana Cloud Loki with a static curl; the release
 workflow; usage docs for GitHub Actions and GitLab CI; `dilu-gcp-ssh`, which runs one command on a
-GCP VM over IAP SSH using a service account key.
+GCP VM over IAP SSH using a service account key; joining the owner's tailnet for one step.
 
 Out of scope for v1:
 
@@ -161,7 +178,7 @@ Out of scope for v1:
 - Full parity with every GitHub Actions marketplace action; JavaScript actions that need tools
   beyond glibc and bash may not work inside the image.
 - Multi-tenant SaaS billing, web UI, or distributed clustering.
-- Go programs other than `dilu-gcp-ssh`.
+- Go programs other than `dilu-gcp-ssh` and Tailscale.
 
 A spec that needs any of these MUST first amend this section.
 
@@ -189,4 +206,4 @@ A spec that needs any of these MUST first amend this section.
 - Reviewers MUST check each pull request against these principles. Unjustified complexity or a
   principle violation without a Complexity Tracking entry blocks merge.
 
-**Version**: 2.2.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-26
+**Version**: 3.0.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-30
