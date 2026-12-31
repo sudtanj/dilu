@@ -62,6 +62,14 @@ for proxy in "http://127.0.0.1:$port" "socks5h://127.0.0.1:$port"; do
 	if [[ $got == 200 ]]; then pass "AC18: HTTP 200 through ${proxy%%:*}"; else fail "AC18: HTTP 200 through ${proxy%%:*} (got $got)"; fi
 done
 
+# dilu-ssh through the real SOCKS5 port, to the daemon's own listener: it is no SSH server, so 204. A 203
+# means the SOCKS path is broken. The pin is a throwaway line that no host has.
+out=$(ALL_PROXY="socks5://127.0.0.1:$port" DILU_SSH_PASSWORD=dummy \
+	DILU_SSH_HOST_KEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" \
+	dilu-ssh --host 127.0.0.1 --port "$port" --user dummy --command true </dev/null 2>&1)
+code=$?
+if [[ $code == 204 && $out == *'error[ssh]'* ]]; then pass "dilu-ssh AC12: the real SOCKS5 port carries the connection"; else fail "dilu-ssh AC12: the real SOCKS5 port carries the connection ($code: $out)"; fi
+
 # Plan step 1 takes the memory ceiling from these two numbers.
 while read -r name kb unit; do
 	case $name in VmRSS: | VmHWM:) printf 'tailscaled %s %s %s\n' "$name" "$kb" "$unit" ;; esac

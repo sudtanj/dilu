@@ -120,9 +120,10 @@ Rationale: one place for credentials, and each step sees only the values it name
   it), `bws`, `dilu-env`, the `tail` keepalive shim that GitHub container jobs call, and a
   busybox `tar` built with only the tar applet, which `actions/checkout` needs when git is absent,
   and a static curl built with only HTTP and HTTPS, at `/usr/local/libexec/dilu/curl`, off `PATH`,
-  used only by `dilu-env`, and `dilu-gcp-ssh`, a static Go binary built in a golang stage pinned by
-  digest, its modules pinned and verified by `go.sum`, and Tailscale: one binary for `tailscaled`
-  under `/usr/local/libexec/dilu/`, its `tailscale` symlink and its licence, built the same way.
+  used only by `dilu-env`, and `dilu-gcp-ssh` and `dilu-ssh`, static Go binaries built in golang stages
+  pinned by digest, their modules pinned and verified by `go.sum`, and Tailscale: one binary for
+  `tailscaled` under `/usr/local/libexec/dilu/`, its `tailscale` symlink and its licence, built the
+  same way.
 - Dilu MUST build bash from pinned upstream source and patches, checksum-verified, statically
   linked, stripped, with no readline, no history, no programmable completion, no network
   redirections (`/dev/tcp`, `/dev/udp`) and no loadable builtins.
@@ -130,8 +131,8 @@ Rationale: one place for credentials, and each step sees only the values it name
   `/usr/local/libexec/dilu/curl`, `sudo`, or setuid binaries.
 - Every download in the build stage MUST be pinned by version and verified by SHA-256.
 - Project tooling MUST be bash scripts or Makefile targets and MUST pass `shellcheck` in CI; the
-  shipped Go programs are `dilu-gcp-ssh` and Tailscale, each built in a golang stage pinned by
-  digest with modules verified by `go.sum`.
+  shipped Go programs are `dilu-gcp-ssh`, `dilu-ssh` and Tailscale, each built in a golang stage
+  pinned by digest with modules verified by `go.sum`.
 - CI MUST scan the image for known vulnerabilities; a fixable critical finding blocks release.
 
 Rationale: distroless leaves an attacker who escapes a step with almost nothing to work with.
@@ -167,7 +168,8 @@ the Docker Hub token rotates in Bitwarden, not in GitHub.
 In scope for v1: the `sudtanj/dilu-runner` image (linux/amd64) with static bash, `bws` and
 `dilu-env`; shipping each step's masked output to Grafana Cloud Loki with a static curl; the release
 workflow; usage docs for GitHub Actions and GitLab CI; `dilu-gcp-ssh`, which runs one command on a
-GCP VM over IAP SSH using a service account key; joining the owner's tailnet for one step.
+GCP VM over IAP SSH using a service account key; joining the owner's tailnet for one step; `dilu-ssh`,
+which runs one command over password SSH on a tailnet host with a pinned public key.
 
 Out of scope for v1:
 
@@ -177,7 +179,7 @@ Out of scope for v1:
 - Full parity with every GitHub Actions marketplace action; JavaScript actions that need tools
   beyond glibc and bash may not work inside the image.
 - Multi-tenant SaaS billing, web UI, or distributed clustering.
-- Go programs other than `dilu-gcp-ssh` and Tailscale.
+- Go programs other than `dilu-gcp-ssh`, `dilu-ssh` and Tailscale.
 
 A spec that needs any of these MUST first amend this section.
 
@@ -205,4 +207,4 @@ A spec that needs any of these MUST first amend this section.
 - Reviewers MUST check each pull request against these principles. Unjustified complexity or a
   principle violation without a Complexity Tracking entry blocks merge.
 
-**Version**: 3.0.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-31
+**Version**: 3.1.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-31
