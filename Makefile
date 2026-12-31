@@ -1,7 +1,10 @@
 IMAGE ?= dilu-runner:dev
-SHELL_FILES := bin/dilu-env bin/tail tests/run.sh tests/fake/bws tests/fake/curl tests/fake/dilu-env-cap .github/dockerhub-login.sh
+TUN_DEVICE ?= /dev/net/tun
+SHELL_FILES := bin/dilu-env bin/tail tests/run.sh tests/fake/bws tests/fake/curl tests/fake/dilu-env-cap .github/dockerhub-login.sh \
+	tests/fake/tailscale tests/check-tailscale.sh tests/check-tailscale-sum.sh \
+	tests/check-size.sh tests/check-tun.sh
 
-.PHONY: lint image test check-size check-curl check-tls
+.PHONY: lint image test check-size check-curl check-tls check-tailscale check-tailscale-sum check-tun-device
 
 lint:
 	shellcheck $(SHELL_FILES)
@@ -9,16 +12,31 @@ lint:
 image:
 	docker build -t $(IMAGE) .
 
-# Runs the suite inside the image, with the fake bws mounted over the real one.
-test:
-	docker run --rm -v "$(CURDIR)/tests:/t:ro" -v "$(CURDIR)/tests/fake/bws:/usr/local/bin/bws:ro" \
-		-v "$(CURDIR)/tests/fake/curl:/usr/local/libexec/dilu/curl:ro" \
-		$(if $(BODIES_DIR),-v "$(BODIES_DIR):/bodies") $(IMAGE) bash /t/run.sh
+# The fakes are mounted over the real binaries. tailscale is a symlink to tailscaled, so one fake serves both.
+TEST_RUN = docker run --rm -v "$(CURDIR)/tests:/t:ro" -v "$(CURDIR)/tests/fake/bws:/usr/local/bin/bws:ro" \
+	-v "$(CURDIR)/tests/fake/curl:/usr/local/libexec/dilu/curl:ro" \
+	-v "$(CURDIR)/tests/fake/tailscale:/usr/local/libexec/dilu/tailscaled:ro" \
+	-v "$(CURDIR)/.github/workflows:/.github/workflows:ro" \
+	-v "$(CURDIR)/README.md:/README.md:ro" \
+	-v "$(CURDIR)/docs/plans/tailscale/spec.md:/docs/plans/tailscale/spec.md:ro"
 
+# Runs the suite inside the image, then the TUN tests as root and as the image's user.
+test: check-tun-device
+	$(TEST_RUN) $(if $(BODIES_DIR),-v "$(BODIES_DIR):/bodies") $(IMAGE) bash /t/run.sh
+	@[ ! -e "$(TUN_DEVICE)" ] || { set -ex; \
+		$(TEST_RUN) --user 0 --cap-add=NET_ADMIN --device=$(TUN_DEVICE) $(IMAGE) bash /t/run.sh tun; \
+		$(TEST_RUN) --user 65532 --cap-add=NET_ADMIN --device=$(TUN_DEVICE) $(IMAGE) bash /t/run.sh tun-nocap; }
+
+check-tun-device:
+	@[ -e "$(TUN_DEVICE)" ] || if [ "$$CI" = true ]; then echo "TUN device $(TUN_DEVICE) is missing" >&2; exit 1; \
+		else echo "skipping the TUN tests: no $(TUN_DEVICE)"; fi
+
+# SIZE overrides the measured size, for tests/check-size.sh. .Size depends on the storage driver.
 check-size:
-	@size=$$(docker image inspect --format '{{.Size}}' $(IMAGE)); \
+	@size="$(SIZE)"; [ -n "$$size" ] || size=$$(docker image inspect --format '{{.Size}}' $(IMAGE)) || exit 1; \
 	echo "image size: $$size bytes"; \
-	test "$$size" -le 67108864 || { echo "image exceeds 64 MiB budget" >&2; exit 1; }
+	echo "storage driver: $$(docker info --format '{{.Driver}}')"; \
+	test "$$size" -le 100663296 || { echo "image exceeds 96 MiB budget" >&2; exit 1; }
 
 check-curl:
 	@out=$$(docker run --rm --entrypoint /usr/local/libexec/dilu/curl $(IMAGE) -V) || exit 1; \
@@ -32,3 +50,12 @@ check-tls:
 		--output /dev/null --write-out '%{http_code}' https://github.com); \
 	echo "https://github.com: HTTP $$code"; \
 	test "$$code" = 200 || { echo "TLS or CA bundle check failed" >&2; exit 1; }
+
+# The real Tailscale binary: userspace mode as the image's user, then TUN mode as root.
+check-tailscale:
+	docker run --rm -v "$(CURDIR)/tests:/t:ro" $(IMAGE) bash /t/check-tailscale.sh
+	docker run --rm -v "$(CURDIR)/tests:/t:ro" --user 0 --cap-add=NET_ADMIN --device=$(TUN_DEVICE) \
+		$(IMAGE) bash /t/check-tailscale.sh tun
+
+check-tailscale-sum:
+	tests/check-tailscale-sum.sh

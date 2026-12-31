@@ -15,3 +15,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: gomod
+    directory: /image/tailscale
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: tailscale.com

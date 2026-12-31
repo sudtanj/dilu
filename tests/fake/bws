@@ -2,7 +2,7 @@
 # Test double for `bws run --no-inherit-env --shell SHELL -- CMD`: runs `SHELL -c CMD` with only
 # PATH and the secrets in its environment, named by key.
 # FAKE_BWS_SECRETS: whitespace-separated KEY=VALUE pairs to inject (values without spaces).
-# FAKE_BWS_ESCAPES: when set, decode \n (newline), \r (carriage return) and \s (space) in those values.
+# FAKE_BWS_ESCAPES: when set, decode \n (newline), \r (carriage return), \t (tab) and \s (space).
 # FAKE_BWS_FAIL: when set, exit 1 like a network or auth failure.
 set -euo pipefail
 if [[ $# -ne 6 || $1 != run || $2 != --no-inherit-env || $3 != --shell || $5 != -- ]]; then
@@ -42,6 +42,7 @@ for s in "${secrets[@]}"; do
 		val=${val//'\n'/$'\n'}
 		val=${val//'\r'/$'\r'}
 		val=${val//'\s'/ }
+		val=${val//'\t'/$'\t'}
 	fi
 	# Real bws sets any key; bash then ignores readonly ones such as UID, which export would abort on.
 	if [[ -v $key && ${!key@a} == *r* ]]; then continue; fi

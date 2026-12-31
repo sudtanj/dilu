@@ -106,9 +106,38 @@ RUN go build -trimpath -ldflags "-s -w" -o /out/dilu-gcp-ssh . \
  && go version -m /out/dilu-gcp-ssh | grep -q 'CGO_ENABLED=0' \
  && go version -m /out/dilu-gcp-ssh | grep -q -- '-trimpath=true'
 
+# tailscaled and tailscale as one binary, from the wrapper module. go.mod of v1.106.7 needs Go 1.27.4, so
+# it has its own stage. -mod=readonly checks each module it fetches against go.sum.
+FROM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS tsbuild
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+    GOFLAGS="-mod=readonly -buildvcs=false"
+WORKDIR /src
+COPY image/tailscale/go.mod image/tailscale/go.sum ./
+RUN set -eu; \
+    V=$(go list -m -f '{{.Version}}' tailscale.com); V=${V#v}; \
+    tags=$(go run tailscale.com/cmd/featuretags --min \
+        --add=cli,netstack,outboundproxy,oauthkey,osrouter,nattraversal,ipnbus,unixsocketidentity); \
+    echo "tags: $tags"; \
+    case ",$tags," in *,ts_include_cli,*) ;; *) echo "ts_include_cli is missing" >&2; exit 1;; esac; \
+    for t in netstack outboundproxy oauthkey osrouter; do \
+        case ",$tags," in *",ts_omit_$t,"*) echo "ts_omit_$t is set" >&2; exit 1;; esac; \
+    done; \
+    go build -tags "$tags" -trimpath \
+        -ldflags "-s -w -X tailscale.com/version.longStamp=$V -X tailscale.com/version.shortStamp=$V" \
+        -o /out/usr/local/libexec/dilu/tailscaled tailscale.com/cmd/tailscaled; \
+    info=$(go version -m /out/usr/local/libexec/dilu/tailscaled); \
+    echo "$info" | head -n 4; \
+    echo "$info" | grep -q 'CGO_ENABLED=0'; \
+    echo "$info" | grep -q -- '-trimpath=true'; \
+    echo "$info" | grep -Eq "(mod|dep)[[:space:]]+tailscale\.com[[:space:]]+v$V([[:space:]]|\$)"; \
+    echo "tailscaled: $(wc -c </out/usr/local/libexec/dilu/tailscaled) bytes"; \
+    ln -s tailscaled /out/usr/local/libexec/dilu/tailscale; \
+    install -D -m 0644 "$(go list -m -f '{{.Dir}}' tailscale.com)/LICENSE" /out/usr/share/licenses/tailscale/LICENSE
+
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 COPY --from=build /out/ /
 COPY --from=gobuild --chmod=0755 /out/dilu-gcp-ssh /usr/local/bin/dilu-gcp-ssh
+COPY --from=tsbuild /out/ /
 LABEL org.opencontainers.image.source="https://github.com/sudtanj/dilu" \
       org.opencontainers.image.description="Distroless CI job image: static bash + Bitwarden Secrets Manager (bws) via dilu-env" \
       org.opencontainers.image.licenses="MIT"

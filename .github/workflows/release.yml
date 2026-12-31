@@ -99,6 +99,18 @@ jobs:
       - name: TLS through the image's curl
         run: make check-tls IMAGE=dilu-runner:ci
 
+      - name: A missing TUN device fails make test in CI
+        run: tests/check-tun.sh
+
+      - name: Size budget boundary
+        run: tests/check-size.sh
+
+      - name: Tailscale binary
+        run: make check-tailscale IMAGE=dilu-runner:ci
+
+      - name: A module that does not match go.sum fails the build
+        run: make check-tailscale-sum
+
       - name: Vulnerability scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -106,6 +118,30 @@ jobs:
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+
+      - name: Package list
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: dilu-runner:ci
+          list-all-pkgs: true
+          format: json
+          output: trivy.json
+          exit-code: "0"
+
+      # Without this record the scan above cannot report a Tailscale advisory.
+      - name: Trivy records the Tailscale version
+        run: |
+          v=$(grep -oP 'tailscale\.com \Kv\S+' image/tailscale/go.mod)
+          jq -e --arg v "$v" 'any(.Results[].Packages[]?; .Name == "tailscale.com" and .Version == $v)' trivy.json
+
+      - name: govulncheck on the Tailscale binary (report only)
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        run: |
+          id=$(docker create dilu-runner:ci)
+          docker cp "$id:/usr/local/libexec/dilu/tailscaled" "$RUNNER_TEMP/tailscaled"
+          docker rm "$id"
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -mode=binary "$RUNNER_TEMP/tailscaled"
 
       - name: Docker Hub login with credentials from Bitwarden
         id: login

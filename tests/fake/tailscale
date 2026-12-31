@@ -1,0 +1,216 @@
+#!/usr/bin/bash
+# Test double for the combined Tailscale binary, mounted over /usr/local/libexec/dilu/tailscaled. The
+# image's `tailscale` symlink resolves to it, so it dispatches on the name it was called by.
+# Pure bash builtins. dilu-env starts both with an empty environment, so every knob is read from an
+# ancestor's startup environment, as tests/fake/curl does.
+# FAKE_TS_PREFIX: path prefix for the record files. Call N (from 1) writes
+#   PREFIX.N.name   tailscaled, up or logout
+#   PREFIX.N.argv   one argument per line
+#   PREFIX.N.env    `export -p`
+#   PREFIX.N.key    up only: the text read from the --auth-key file
+#   PREFIX.events   one line per event: EVENT N TIME SOCKET PID PORT
+# Events: start and stop (daemon), up (attempt), joined (up succeeded), logout (attempt).
+# Switches:
+#   FAKE_TS_DAEMON_EXIT=K|always  the first K daemon starts exit before creating the socket
+#   FAKE_TS_BUSY=K|always         the first K daemon starts create the socket, then fail to bind
+#   FAKE_TS_NOSOCKET=1            the daemon stays up and never creates the socket
+#   FAKE_TS_IGNORE_TERM=1         the daemon ignores TERM
+#   FAKE_TS_DIE_AFTER_UP=1        the daemon dies once up has succeeded
+#   FAKE_TS_DIE_IN_UP=1           up stops the daemon and exits 1
+#   FAKE_TS_UP_EXIT=N             up exits N
+#   FAKE_TS_UP_HANG=1             up never finishes
+#   FAKE_TS_UP_DELAY=SECS         up succeeds after SECS
+#   FAKE_TS_LOGOUT=fail|hang
+#   FAKE_TS_MARKER=TEXT           both binaries print TEXT on stdout and stderr
+set -uo pipefail
+
+environment=$(export -p)
+
+declare -A knob=()
+p=$PPID
+for _ in 1 2 3 4 5 6; do
+	mapfile -d '' parent_env 2>/dev/null <"/proc/$p/environ" || parent_env=()
+	for kv in "${parent_env[@]}"; do
+		if [[ $kv == FAKE_TS_*=* ]]; then knob[${kv%%=*}]=${kv#*=}; fi
+	done
+	[[ -z ${knob[FAKE_TS_PREFIX]-} ]] || break
+	next=
+	while read -r k v _; do
+		if [[ $k == PPid: ]]; then next=$v; fi
+	done 2>/dev/null <"/proc/$p/status"
+	[[ -n $next && $next != 0 ]] || break
+	p=$next
+done
+prefix=${knob[FAKE_TS_PREFIX]-}
+if [[ -z $prefix ]]; then
+	printf 'fake tailscale: FAKE_TS_PREFIX is not set\n' >&2
+	exit 98
+fi
+
+role=
+if [[ ${0##*/} == tailscaled ]]; then
+	role=tailscaled
+else
+	for a in "$@"; do
+		if [[ $a != -* ]]; then
+			role=$a
+			break
+		fi
+	done
+fi
+case $role in
+tailscaled | up | logout) ;;
+*)
+	printf 'tailscale: unknown subcommand: %s\n' "$role" >&2
+	exit 1
+	;;
+esac
+
+n=0
+while :; do
+	n=$((n + 1))
+	if (
+		set -o noclobber
+		: >"$prefix.$n.name"
+	) 2>/dev/null; then break; fi
+	((n < 1000)) || exit 97
+done
+printf '%s\n' "$role" >"$prefix.$n.name"
+printf '%s\n' "$@" >"$prefix.$n.argv"
+printf '%s\n' "$environment" >"$prefix.$n.env"
+
+# nth: which call of this role this is, from 1.
+nth=0
+for ((i = 1; i <= n; i++)); do
+	r=
+	read -r r 2>/dev/null <"$prefix.$i.name" || true
+	if [[ $r == "$role" ]]; then nth=$((nth + 1)); fi
+done
+
+sock=- port=-
+event() { printf '%s %s %s %s %s %s\n' "$1" "$n" "${EPOCHREALTIME/,/.}" "$sock" "$$" "$port" >>"$prefix.events"; }
+exec {idle}<> <(:)
+nap() { read -r -t "$1" -u "$idle" || true; }
+# first K: true for the first K calls of this role, or all of them for `always`.
+first() { [[ ${1-} == always ]] || { [[ -n ${1-} ]] && ((nth <= $1)); }; }
+
+if [[ -n ${knob[FAKE_TS_MARKER]-} ]]; then
+	printf '%s\n' "${knob[FAKE_TS_MARKER]}"
+	printf '%s\n' "${knob[FAKE_TS_MARKER]}" >&2
+fi
+
+if [[ $role == tailscaled ]]; then
+	for a in "$@"; do
+		case $a in
+		--socket=*) sock=${a#*=} ;;
+		--socks5-server=127.0.0.1:*) port=${a##*:} ;;
+		--state=mem: | --no-logs-no-support | --tun=userspace-networking | --outbound-http-proxy-listen=127.0.0.1:*) ;;
+		*)
+			printf 'flag provided but not defined: %s\n' "$a" >&2
+			exit 2
+			;;
+		esac
+	done
+	if [[ -n ${knob[FAKE_TS_IGNORE_TERM]-} ]]; then trap '' TERM; else trap 'event stop; exit 0' TERM; fi
+	trap 'event stop; exit 0' INT HUP
+	event start
+	if first "${knob[FAKE_TS_DAEMON_EXIT]-}"; then
+		event stop
+		exit 1
+	fi
+	if first "${knob[FAKE_TS_BUSY]-}"; then
+		printf 'busy\n' >"$sock"
+		for ((i = 0; i < 30; i++)); do
+			[[ ! -e $prefix.upseen.$nth ]] || break
+			nap 0.1
+		done
+		event stop
+		exit 1
+	fi
+	if [[ $port != - ]] && ! (
+		set -o noclobber
+		: >"$prefix.port.$port"
+	) 2>/dev/null; then
+		event stop
+		exit 1
+	fi
+	[[ -n ${knob[FAKE_TS_NOSOCKET]-} ]] || printf '%s\n' "$$" >"$sock"
+	# The lifetime bound keeps a daemon that nobody stops from hanging the suite.
+	while ((SECONDS < 150)); do
+		if [[ -n ${knob[FAKE_TS_DIE_AFTER_UP]-} && -e $prefix.die ]]; then
+			event stop
+			exit 1
+		fi
+		nap 0.1
+	done
+	event expired
+	exit 1
+fi
+
+authfile=
+for a in "$@"; do
+	case $a in
+	--socket=*) sock=${a#*=} ;;
+	up | logout) ;;
+	--auth-key=file:*) authfile=${a#*=file:} ;;
+	--advertise-tags=* | --hostname=* | --accept-routes=false | --accept-dns=false | --shields-up | --netfilter-mode=off) ;;
+	*)
+		printf 'flag provided but not defined: %s\n' "$a" >&2
+		exit 2
+		;;
+	esac
+done
+
+# Succeeds when the daemon behind the socket is running.
+connected() {
+	local pid='' i k v
+	for ((i = 0; i < 20; i++)); do
+		read -r pid 2>/dev/null <"$sock" && break
+		nap 0.05
+	done
+	[[ $pid =~ ^[0-9]+$ ]] || return 1
+	while read -r k v _; do
+		if [[ $k == State: ]]; then
+			[[ $v != Z ]]
+			return
+		fi
+	done 2>/dev/null <"/proc/$pid/status"
+	return 1
+}
+
+if [[ $role == up ]]; then
+	key=
+	if [[ -n $authfile ]]; then IFS= read -r -d '' key <"$authfile" || true; fi
+	printf '%s' "$key" >"$prefix.$n.key"
+	: >"$prefix.upseen.$nth"
+	event up
+	if ! connected; then
+		printf 'failed to connect to local tailscaled\n' >&2
+		exit 1
+	fi
+	if [[ -n ${knob[FAKE_TS_DIE_IN_UP]-} ]]; then
+		read -r pid <"$sock"
+		kill -TERM "$pid"
+		exit 1
+	fi
+	if [[ -n ${knob[FAKE_TS_UP_HANG]-} ]]; then
+		nap 150
+		exit 1
+	fi
+	[[ -z ${knob[FAKE_TS_UP_DELAY]-} ]] || nap "${knob[FAKE_TS_UP_DELAY]}"
+	[[ -z ${knob[FAKE_TS_UP_EXIT]-} ]] || exit "${knob[FAKE_TS_UP_EXIT]}"
+	event joined
+	[[ -z ${knob[FAKE_TS_DIE_AFTER_UP]-} ]] || : >"$prefix.die"
+	exit 0
+fi
+
+event logout
+connected || exit 1
+case ${knob[FAKE_TS_LOGOUT]-} in
+fail) exit 1 ;;
+hang)
+	nap 150
+	exit 1
+	;;
+esac
+exit 0

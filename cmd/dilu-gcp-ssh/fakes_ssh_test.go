@@ -185,11 +185,12 @@ func (s *fakeSSHD) session(sc *ssh.ServerConn, raw net.Conn, ch ssh.Channel, req
 			_ = r.Reply(false, nil)
 			return
 		}
-		_ = r.Reply(true, nil)
+		// Counted before the reply: after it the client may finish, and a test read the count, at once.
 		s.mu.Lock()
 		s.commands = append(s.commands, p.Command)
 		s.execCount++
 		s.mu.Unlock()
+		_ = r.Reply(true, nil)
 		s.behavior(&sshdSession{ch: ch, conn: sc, command: p.Command, raw: raw})
 		return
 	}
