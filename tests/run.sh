@@ -241,6 +241,40 @@ mark='printf "cmd - %s - %s -\n" "${EPOCHREALTIME/,/.}" "$$" >>"$FAKE_TS_PREFIX.
 # Records its pid and stays up, for signals.
 stay="$mark"'; read -r -t 30 <> <(:) || :'
 
+# pk_see prints whether the command, and a child of it, got the Bitwarden value and whether the flag is
+# still set. It compares inside the command because masking would turn any printed copy into ***.
+pk_see='if [[ ${TAILSCALE_OAUTH_CLIENT_SECRET-} == "tskey-""client-placeholder0001" ]]; then k=got; else k=${TAILSCALE_OAUTH_CLIENT_SECRET-unset}; fi; echo "key=$k flag=${DILU_TAILNET_PASS_KEY-unset}"'
+pk_both="$pk_see; bash -c '$pk_see'"
+pk_got=$'key=got flag=unset\nkey=got flag=unset'
+pk_hidden=$'key=unset flag=unset\nkey=unset flag=unset'
+
+# pk_only_masked: the key reaches the console on ::add-mask:: lines only.
+pk_only_masked() {
+	local l seen=0
+	while IFS= read -r l; do
+		[[ $l == *"$TSKEY"* ]] || continue
+		[[ $l == "::add-mask::$TSKEY" ]] || return 1
+		seen=1
+	done <<<"$1"
+	((seen))
+}
+
+# pk_split: splits $out into $masked, its leading ::add-mask:: lines, and $body, everything after them.
+pk_split() {
+	masked='' body=$out
+	while [[ $body == ::add-mask::*$'\n'* ]]; do
+		masked+=${body%%$'\n'*}$'\n'
+		body=${body#*$'\n'}
+	done
+}
+
+# pk_up_key: sets $k to the key the first `up` call read.
+pk_up_key() {
+	k=
+	ts_calls up
+	[[ -z ${calls_of[0]-} ]] || IFS= read -r -d '' k <"$prefix.${calls_of[0]}.key" || true
+}
+
 # --- Tailnet AC17: TUN, run by `make test` in its own containers ---
 if [[ ${1:-} == tun || ${1:-} == tun-nocap ]]; then
 	capeff=0
@@ -274,6 +308,42 @@ if [[ ${1:-} == tun || ${1:-} == tun-nocap ]]; then
 		ts_count start
 		[[ $code == 69 && $out == 'dilu-env: tailnet join failed: daemon did not start' && $n == 1 ]]
 		ck $? "ts-AC17 tun: a daemon that exits is not retried on another port or mode"
+
+		# The consumer's step as the runner starts it: root with the device, a script file, DILU_KEYS, GitHub.
+		# The script's first output is the key itself.
+		sec="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY DB_HOST=placeholder-db-host" \
+			ts_run GITHUB_ACTIONS=true DILU_TAILNET_PASS_KEY=1 "DILU_KEYS=TAILSCALE_OAUTH_CLIENT_SECRET DB_HOST OPI_TS_IP?" -- \
+			bash --noprofile --norc -euo pipefail <(printf '%s\n' 'echo "$TAILSCALE_OAUTH_CLIENT_SECRET"' "$mark" \
+				"$pk_see" "bash -c '$pk_see'" 'echo "proxy=${ALL_PROXY-unset}"')
+		pk_split
+		pk_up_key
+		ts_order
+		ts_argv tailscaled
+		[[ $code == 0 && $masked == *"::add-mask::$TSKEY"$'\n'* && $body == "dilu-env: tailnet joined (tun)"$'\n''***'$'\n'"$pk_got"$'\n''proxy=unset' ]] &&
+			[[ ${av[*]} != *userspace* && $order == 'start up joined cmd logout stop' && $k == "$TSKEY?ephemeral=true&preauthorized=true" ]] &&
+			pk_only_masked "$out" && no_ts_proc
+		ck $? "passkey tun: the step gets the key, masked before its first output, and leaves ($order)"
+		leak='' seen=0
+		for f in "$prefix".*.argv "$prefix".*.env; do
+			[[ -e $f ]] || continue
+			seen=$((seen + 1))
+			IFS= read -r -d '' t <"$f" || true
+			[[ $t != *"$TSKEY"* ]] || leak+=" ${f##*/}"
+		done
+		[[ -z $leak ]] && ((seen > 0))
+		out="$seen files: $leak" ck $? "passkey tun: no argv or environment of tailscale or tailscaled holds the key"
+
+		ts_run GITHUB_ACTIONS=true -- bash -c "$pk_both"
+		pk_split
+		[[ $code == 0 && $body == "dilu-env: tailnet joined (tun)"$'\n'"$pk_hidden" && $out != *"$TSKEY"* ]]
+		ck $? "passkey tun: without the flag the command does not get the key"
+
+		ts_run GITHUB_ACTIONS=true DILU_TAILNET_PASS_KEY=1 FAKE_TS_UP_EXIT=1 -- bash -c "$mark; echo ran"
+		pk_split
+		ts_order
+		[[ $code == 69 && $body == 'dilu-env: tailnet join failed: tailscale up exit 1' && $order == 'start up logout stop' ]] &&
+			pk_only_masked "$out" && no_ts_proc
+		ck $? "passkey tun: a failed join exits 69 and the command never runs ($order)"
 	else
 		if [[ -e /dev/net/tun ]] && ((EUID != 0 && !(capeff >> 12 & 1))); then pass "ts-AC17 nocap: the container has the device and no capability"; else fail "ts-AC17 nocap: the container has the device and no capability"; fi
 		ts_run -- bash -c 'echo "${ALL_PROXY-unset}"'
@@ -2442,31 +2512,7 @@ shipped_line 'dilu-env: warning: tailnet logout failed' FAKE_TS_LOGOUT=fail
 shipped_line "$warn" HTTP_PROXY=http://proxy.invalid:1
 
 # --- passkey: DILU_TAILNET_PASS_KEY hands the joined command the OAuth secret (infra spec 022, AC-022) ---
-# pk_see prints whether the command, and a child of it, got the Bitwarden value and whether the flag is
-# still set. It compares inside the command because masking would turn any printed copy into ***.
-pk_see='if [[ ${TAILSCALE_OAUTH_CLIENT_SECRET-} == "tskey-""client-placeholder0001" ]]; then k=got; else k=${TAILSCALE_OAUTH_CLIENT_SECRET-unset}; fi; echo "key=$k flag=${DILU_TAILNET_PASS_KEY-unset}"'
-pk_both="$pk_see; bash -c '$pk_see'"
-pk_got=$'key=got flag=unset\nkey=got flag=unset'
-pk_hidden=$'key=unset flag=unset\nkey=unset flag=unset'
 pk_usage='dilu-env: DILU_TAILNET_PASS_KEY needs DILU_TAILNET=1 and the value 1'
-
-# pk_only_masked: the key reaches the console on ::add-mask:: lines only.
-pk_only_masked() {
-	local l seen=0
-	while IFS= read -r l; do
-		[[ $l == *"$TSKEY"* ]] || continue
-		[[ $l == "::add-mask::$TSKEY" ]] || return 1
-		seen=1
-	done <<<"$1"
-	((seen))
-}
-
-# pk_up_key: sets $k to the key the first `up` call read.
-pk_up_key() {
-	k=
-	ts_calls up
-	[[ -z ${calls_of[0]-} ]] || IFS= read -r -d '' k <"$prefix.${calls_of[0]}.key" || true
-}
 
 ts_run DILU_TAILNET_PASS_KEY=1 -- bash -c "$mark; $pk_both; exit 7"
 ts_order
@@ -2581,6 +2627,31 @@ ck $? "passkey: an invalid key still exits 65 before the command"
 ts_run DILU_TAILNET_PASS_KEY=1 FAKE_TS_UP_EXIT=1 -- bash -c 'echo ran'
 [[ $code == 69 && $out == 'dilu-env: tailnet join failed: tailscale up exit 1' ]] && no_ts_proc
 ck $? "passkey: a failed join exits 69 and the command never runs"
+
+sec="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY" ts_run GITHUB_ACTIONS=true DILU_TAILNET_PASS_KEY=1 -- \
+	bash -c 'echo "$TAILSCALE_OAUTH_CLIENT_SECRET"; echo "$TAILSCALE_OAUTH_CLIENT_SECRET" >&2'
+pk_split
+[[ $code == 0 && $masked == *"::add-mask::$TSKEY"$'\n'* && $body == "$tsline"$'\n''***'$'\n''***' ]] && pk_only_masked "$out"
+ck $? "passkey: the add-mask line comes before a command whose first output is the key"
+
+for join in 'FAKE_TS_UP_EXIT=1 tailscale up exit 1' 'FAKE_TS_DAEMON_EXIT=always daemon did not start'; do
+	knob=${join%% *} why="dilu-env: tailnet join failed: ${join#* }"
+	ts_run GITHUB_ACTIONS=true DILU_TAILNET_PASS_KEY=1 "$knob" -- bash -c "$mark; echo ran"
+	pk_split
+	ts_count cmd
+	[[ $code == 69 && $masked == *"::add-mask::$TSKEY"$'\n'* && $body == "$why" && $n == 0 ]] && pk_only_masked "$out" && no_ts_proc
+	ck $? "passkey: on GitHub with $knob the join fails, nothing runs and the key stays on add-mask lines"
+
+	sec="TAILSCALE_OAUTH_CLIENT_SECRET=$TSKEY $loki_keys" ts_run DILU_TAILNET_PASS_KEY=1 "$knob" -- bash -c "$mark"
+	con=$out p=$prefix
+	prefix=$p.curl
+	gather
+	shipped dilu
+	prefix=$p
+	ts_count cmd
+	[[ $code == 69 && $n == 0 && $so == *"$why"* && $calls -gt 0 && $con != *"$TSKEY"* && $allb != *"$TSKEY"* && $alla != *"$TSKEY"* ]]
+	out="$con // $so" ck $? "passkey: with Loki and $knob the failure ships and the key does not"
+done
 
 # The README says, next to the flag's name, what the command then holds and what an older image does.
 pk_mint=0 pk_old=0 para=''
