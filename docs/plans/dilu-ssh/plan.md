@@ -2,6 +2,8 @@
 
 Status: plan, 2026-12-30, for `spec.md`, with the devops, security and critic reviews folded in. Nothing was built or run.
 
+> Amended by spec AC 13: without `DILU_SSH_HOST_KEY`, a Tailscale `--host` reached through `tailscale0` (TUN mode, no `ALL_PROXY`) is accepted and `hostKey` is nil. Text below that calls the pin required predates that change.
+
 ## Decisions
 
 | Decision | Chosen | Rejected, and why |

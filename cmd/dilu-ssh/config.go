@@ -100,8 +100,7 @@ func loadConfig(getenv func(string) string, args []string) (config, error) {
 	// Without a pin WireGuard has to authenticate the host. A proxy will not do: userspace tailscaled
 	// dials an address that is no peer over the host's own network.
 	if cfg.hostKey == nil && (!isTailscaleAddr(cfg.host) || cfg.proxy != "" || len(tailnetAddrs()) == 0) {
-		return config{}, newErr(classUsage, "DILU_SSH_HOST_KEY is not set; without it --host must be a Tailscale address "+
-			"reached through tailscale0 (TUN mode, no ALL_PROXY)")
+		return config{}, newErr(classUsage, "DILU_SSH_HOST_KEY is not set and --host is not a Tailscale address via tailscale0")
 	}
 	return cfg, nil
 }
