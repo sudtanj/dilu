@@ -14,13 +14,19 @@ import (
 
 const usage = "usage: dilu-ssh --host IP [--port P] --user U --command CMD (no other arguments)"
 
+var (
+	tailscaleIPv4    = netip.MustParsePrefix("100.64.0.0/10")
+	tailscaleService = netip.MustParsePrefix("100.100.100.0/24")
+	tailscaleIPv6    = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+)
+
 type config struct {
 	host     netip.Addr
 	port     uint16
 	user     string
 	command  string
 	password string
-	hostKey  ssh.PublicKey // never nil after loadConfig
+	hostKey  ssh.PublicKey // nil: no pin, the host is a Tailscale address reached through tailscale0
 	proxy    string        // "127.0.0.1:N" or ""
 }
 
@@ -83,21 +89,29 @@ func loadConfig(getenv func(string) string, args []string) (config, error) {
 	if cfg.password = getenv("DILU_SSH_PASSWORD"); cfg.password == "" {
 		return config{}, newErr(classUsage, "DILU_SSH_PASSWORD is not set")
 	}
-	if cfg.hostKey, err = parsePin(getenv("DILU_SSH_HOST_KEY")); err != nil {
-		return config{}, err
+	if pin := strings.TrimSpace(getenv("DILU_SSH_HOST_KEY")); pin != "" {
+		if cfg.hostKey, err = parsePin(pin); err != nil {
+			return config{}, err
+		}
 	}
 	if cfg.proxy, err = parseProxy(getenv("ALL_PROXY")); err != nil {
 		return config{}, err
 	}
+	// Without a pin WireGuard has to authenticate the host. A proxy will not do: userspace tailscaled
+	// dials an address that is no peer over the host's own network.
+	if cfg.hostKey == nil && (!isTailscaleAddr(cfg.host) || cfg.proxy != "" || len(tailnetAddrs()) == 0) {
+		return config{}, newErr(classUsage, "DILU_SSH_HOST_KEY is not set; without it --host must be a Tailscale address "+
+			"reached through tailscale0 (TUN mode, no ALL_PROXY)")
+	}
 	return cfg, nil
 }
 
-// parsePin accepts exactly one plain public key line.
-func parsePin(raw string) (ssh.PublicKey, error) {
-	line := strings.TrimSpace(raw)
-	if line == "" {
-		return nil, newErr(classUsage, "DILU_SSH_HOST_KEY is not set")
-	}
+func isTailscaleAddr(a netip.Addr) bool {
+	return tailscaleIPv4.Contains(a) && !tailscaleService.Contains(a) || tailscaleIPv6.Contains(a)
+}
+
+// parsePin accepts exactly one plain public key line, already trimmed.
+func parsePin(line string) (ssh.PublicKey, error) {
 	bad := newErr(classUsage, "DILU_SSH_HOST_KEY is not one public key line")
 	// ParseAuthorizedKey skips lines it cannot read, so a bad first line would pass without this.
 	if strings.ContainsAny(line, "\r\n") {

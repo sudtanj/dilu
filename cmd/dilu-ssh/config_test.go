@@ -333,3 +333,60 @@ func TestConfigReadsOnlyItsVariables(t *testing.T) {
 		}
 	}
 }
+
+// fakeTailnet stands in for tailscale0 with addrs; with none, the interface is absent or down.
+func fakeTailnet(t *testing.T, addrs ...string) {
+	t.Helper()
+	old := tailnetAddrs
+	t.Cleanup(func() { tailnetAddrs = old })
+	tailnetAddrs = func() []netip.Addr {
+		var out []netip.Addr
+		for _, a := range addrs {
+			out = append(out, netip.MustParseAddr(a))
+		}
+		return out
+	}
+}
+
+// AC 13
+func TestConfigWithoutPin(t *testing.T) {
+	const proxy = "socks5://127.0.0.1:1055"
+	cases := []struct {
+		name, host, pin, proxy string
+		tun, ok                bool
+	}{
+		{"IPv4 peer", "100.64.0.1", "", "", true, true},
+		{"top of the IPv4 range", "100.127.255.254", "", "", true, true},
+		{"IPv6 peer", "fd7a:115c:a1e0::1", "", "", true, true},
+		{"blank pin", "100.64.0.1", " \n", "", true, true},
+		{"below the range", "100.63.255.255", "", "", true, false},
+		{"above the range", "100.128.0.0", "", "", true, false},
+		{"LAN address", "192.0.2.77", "", "", true, false},
+		{"other ULA", "fd7a:115c:a1e1::1", "", "", true, false},
+		{"IPv4-mapped", "::ffff:100.64.0.1", "", "", true, false},
+		{"service address", "100.100.100.100", "", "", true, false},
+		{"service range", "100.100.100.1", "", "", true, false},
+		{"no tailscale0", "100.64.0.1", "", "", false, false},
+		{"proxy mode", "100.64.0.1", "", proxy, false, false},
+		{"proxy beside tailscale0", "100.64.0.1", "", proxy, true, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.tun {
+				fakeTailnet(t, "100.64.0.2")
+			} else {
+				fakeTailnet(t)
+			}
+			env := validEnv(t)
+			env["DILU_SSH_HOST_KEY"], env["ALL_PROXY"] = c.pin, c.proxy
+			cfg, err := loadConfig(getenvOf(env), argsWith("--host", c.host))
+			if !c.ok {
+				wantUsage(t, err, "DILU_SSH_HOST_KEY", c.host)
+				return
+			}
+			if err != nil || cfg.hostKey != nil {
+				t.Fatalf("host key %v, err %v", cfg.hostKey, err)
+			}
+		})
+	}
+}

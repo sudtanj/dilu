@@ -1,4 +1,5 @@
-// Command dilu-ssh runs one command over SSH with a password on a host whose key is pinned.
+// Command dilu-ssh runs one command over SSH with a password on a host whose key is pinned, or on a
+// Tailscale address reached through tailscale0.
 package main
 
 import (

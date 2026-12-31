@@ -169,7 +169,8 @@ In scope for v1: the `sudtanj/dilu-runner` image (linux/amd64) with static bash,
 `dilu-env`; shipping each step's masked output to Grafana Cloud Loki with a static curl; the release
 workflow; usage docs for GitHub Actions and GitLab CI; `dilu-gcp-ssh`, which runs one command on a
 GCP VM over IAP SSH using a service account key; joining the owner's tailnet for one step; `dilu-ssh`,
-which runs one command over password SSH on a tailnet host with a pinned public key.
+which runs one command over password SSH on a tailnet host with a pinned public key, or without a pin
+when the connection to its Tailscale address goes through `tailscale0`.
 
 Out of scope for v1:
 
@@ -207,4 +208,4 @@ A spec that needs any of these MUST first amend this section.
 - Reviewers MUST check each pull request against these principles. Unjustified complexity or a
   principle violation without a Complexity Tracking entry blocks merge.
 
-**Version**: 3.1.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-31
+**Version**: 3.2.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-31

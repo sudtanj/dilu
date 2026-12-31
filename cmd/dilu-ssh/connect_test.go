@@ -379,3 +379,35 @@ func TestSignalAfterStartIs206(t *testing.T) {
 	})
 	e.wantTool(code, 206)
 }
+
+// AC 13: without a pin any host key is accepted once the connection left from tailscale0's address.
+func TestNoPinThroughTailscale(t *testing.T) {
+	for _, keyType := range []string{"ed25519", "rsa", "ecdsa"} {
+		t.Run(keyType, func(t *testing.T) {
+			fakeTailnet(t, "127.0.0.1")
+			e := newEnvKey(t, keyType)
+			e.a.cfg.hostKey = nil
+			if code := e.run(); code != 0 {
+				t.Fatalf("exit %d\n%s", code, e.errb.String())
+			}
+		})
+	}
+}
+
+// AC 13: a connection routed any other way is dropped before the handshake.
+func TestNoPinOutsideTailscaleSendsNothing(t *testing.T) {
+	fakeTailnet(t, "100.64.0.2")
+	e := newEnv(t)
+	shortConnect(e)
+	e.a.cfg.hostKey = nil
+	e.wantTool(e.run(), 203)
+	if !strings.Contains(e.errorLines()[0], "tailscale0") {
+		t.Errorf("error line %q", e.errorLines()[0])
+	}
+	if len(e.sshd.header()) != 0 || len(e.sshd.attempts()) != 0 {
+		t.Error("the client spoke SSH")
+	}
+	if n := len(e.dial.dials()); n < 2 {
+		t.Errorf("%d dials, want a retry", n)
+	}
+}

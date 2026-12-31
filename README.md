@@ -389,7 +389,8 @@ To go back to an older image, keep this order:
 
 ## Running a command on a tailnet host
 
-`dilu-ssh` runs one command over password SSH on a tailnet host whose public key you pin. It streams
+`dilu-ssh` runs one command over password SSH on a tailnet host. It checks the host against the public
+key you pin, or, [without a pin](#without-a-host-key), relies on WireGuard. It streams
 stdin to the command, keeps stdout and stderr apart and exits with the remote status. Use it in a
 step that [joins your tailnet](#joining-your-tailnet).
 
@@ -432,12 +433,29 @@ flag.
 | Variable | Required | Value |
 |---|---|---|
 | `DILU_SSH_PASSWORD` | yes | the password, sent byte for byte |
-| `DILU_SSH_HOST_KEY` | yes | the server's public key, one line, no options and no certificate |
+| `DILU_SSH_HOST_KEY` | see [below](#without-a-host-key) | the server's public key, one line, no options and no certificate |
 | `ALL_PROXY` | no | `dilu-env` sets it in proxy mode; anything but `socks5://` or `socks5h://` on a loopback address with a port exits 200 |
 
 To get the pin, run `cat /etc/ssh/ssh_host_ed25519_key.pub` on the host's console or in a session you
 already trust, and store that one line as `HOST_SSH_HOST_KEY`. After a reinstall or a key rotation
 you get exit 202 until you store the new line.
+
+### Without a host key
+
+You can leave `DILU_SSH_HOST_KEY` unset or empty when all of these hold:
+
+- The step joins in TUN mode, so the job runs with `--user 0 --cap-add=NET_ADMIN
+  --device=/dev/net/tun`, `tailscale0` is up and `ALL_PROXY` is unset.
+- `--host` is a Tailscale address: `100.64.0.0/10` outside `100.100.100.0/24`, or
+  `fd7a:115c:a1e0::/48`.
+- The connection leaves from an address of `tailscale0`, which `dilu-ssh` checks before it speaks SSH.
+
+`dilu-ssh` then accepts any host key, and the WireGuard key of the peer that owns the address is what
+identifies the host. Your tailnet's control server and whoever can change which device holds that
+address are trusted. Drop `HOST_SSH_HOST_KEY` from `DILU_KEYS` and the assignment from the step.
+
+Proxy mode always needs a pin, because userspace `tailscaled` dials an address that is no peer over the
+runner's own network. A missing condition exits 200, or 203 for the third one.
 
 | Code | Meaning |
 |---|---|
@@ -445,7 +463,7 @@ you get exit 202 until you store the new line.
 | 200 | usage: bad flag, or a missing or malformed variable |
 | 201 | auth: password refused, or the server offers no password authentication, or it wants a further step after the password |
 | 202 | hostkey: the server key does not match the pin |
-| 203 | tunnel: could not connect (10 s per attempt, 2 s apart, 30 s in total) |
+| 203 | tunnel: could not connect (10 s per attempt, 2 s apart, 30 s in total), or without a pin the connection did not go through `tailscale0` |
 | 204 | ssh: handshake (15 s limit), session or exec failed before the command ran |
 | 205 | status: the command ended without a status, or reported 200 or above |
 | 206 | lost: the connection dropped, stdin failed, writing output failed or a signal arrived after the command started |
@@ -498,6 +516,7 @@ In the consumer repository:
 - It tries password authentication once. It has no keys, `keyboard-interactive`, PTY, port
   forwarding or file copy.
 - `--host` takes an address, not a name, and there is no `known_hosts` file or trust on first use.
+  Only the [case without a pin](#without-a-host-key) accepts a key it has not seen.
 - It retries the connect and nothing after it. If the connection drops while a script streams into
   `bash -s`, the host may run part of it, so wrap the script in `main() { ...; }; main`.
 - Remote output is untrusted. The GitHub runner reads `::cmd::` at the start of a line, even after
