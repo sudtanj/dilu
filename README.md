@@ -33,7 +33,8 @@ Bitwarden key, so a secret keyed `DB_PASSWORD` becomes `$DB_PASSWORD`. It remove
 `BWS_ACCESS_TOKEN` from the environment and replaces secret values with `***` in the command's
 stdout and stderr. On GitHub Actions it also registers each value with `::add-mask::`. The Loki keys
 are the exception: your command never receives them. The same holds for the
-[Tailscale key](#joining-your-tailnet) in a step that joins your tailnet.
+[Tailscale key](#joining-your-tailnet) in a step that joins your tailnet, unless the step
+[asks for it](#passing-the-key-to-your-command).
 
 Keys must be upper-case (`[A-Z][A-Z0-9_]*`). `dilu-env` skips, with a warning, lower-case keys,
 the `BWS_`, `DILU_`, `BASH_` and `LD_` prefixes, and variables bash itself uses, such as `HOME`,
@@ -204,7 +205,8 @@ Limits of `dilu-gcp-ssh`:
 A step that sets `DILU_TAILNET: "1"` and loads the secret `TAILSCALE_OAUTH_CLIENT_SECRET` from
 Bitwarden is on your tailnet while its command runs. `dilu-env` joins as a throwaway `tag:ci` device,
 runs your command and logs out when the command ends or fails. If the join fails, your command does
-not run (exit 69). The command never receives the secret. Do the [owner setup](#owner-setup) first.
+not run (exit 69). The command does not receive the secret unless the step sets
+[`DILU_TAILNET_PASS_KEY`](#passing-the-key-to-your-command). Do the [owner setup](#owner-setup) first.
 
 ```yaml
 jobs:
@@ -249,6 +251,26 @@ The image has no general client such as `ssh`, `psql`, `nc` or `curl` on `PATH`,
 For anything else, bring your own tool in the repository or through the CI runner. Use IP addresses:
 MagicDNS names do not resolve.
 
+### Passing the key to your command
+
+A joined step that must hand the OAuth secret to a server it sets up adds `DILU_TAILNET_PASS_KEY: "1"`
+to its `env:`. The step still joins, and your command gets `TAILSCALE_OAUTH_CLIENT_SECRET` with the
+value Bitwarden holds, masked like any other secret. `DILU_TAILNET_PASS_KEY` needs
+`DILU_TAILNET: "1"`: without it, or with a value other than `1`, the step exits 64 before it loads
+secrets. An empty value counts as unset.
+
+With `DILU_TAILNET_PASS_KEY` set, your command and every process it starts hold the OAuth client
+secret. It works until you rotate it, gives API access with every scope the client has, and can mint
+auth keys for every tag the client holds. Any process of the same user in the job can read it from
+`/proc` while the step runs, even after your script unsets it. Do not capture or redirect
+`dilu-env`'s own stdout on such a step, because the `::add-mask::` lines carry the value. The flag
+comes from the job environment, including `GITHUB_ENV` written by an earlier step; set
+`DILU_TAILNET_PASS_KEY: ""` on a joined step to pin it off. Set it only on a step that needs the
+secret, and read [revoking access](#revoking-access) before you do.
+
+An image without this feature ignores `DILU_TAILNET_PASS_KEY`: the step joins and your command does
+not get the secret. Pin a digest that has it before a step depends on it.
+
 ### TUN and proxy mode
 
 Use TUN mode to reach raw tailnet IPs with any tool. The `options:` line above enables it, at the
@@ -276,7 +298,7 @@ compromised dependency inside a joined step can reach each granted port and send
 secrets.
 
 In TUN mode your command also runs as root: it could read the key from `dilu-env`'s memory or use the
-`tailscaled` socket. "Never receives the secret" means `dilu-env` does not hand it over. It is not a
+`tailscaled` socket. Holding the secret back means `dilu-env` does not hand it over. It is not a
 barrier against root; the control is the separate job below.
 
 So give joined steps their own job. Put at most a SHA-pinned checkout before them, install no
@@ -374,7 +396,7 @@ the device after it goes offline.
 
 ### Revoking access
 
-A holder of the secret can mint reusable, non-ephemeral keys for every tag the client holds, and those keys can outlive the secret. To cut CI off: remove `tag:ci` from the OAuth client, revoke every auth key it created for `tag:ci`, remove all `tag:ci` devices and rotate the CI machine account's token. If the secret leaked, also rotate the client secret and update `TAILSCALE_OAUTH_CLIENT_SECRET` in Bitwarden; the VM reads it only on its next fresh login.
+A holder of the secret gets API access with every scope the client has, which may include deleting or retagging devices and approving routes, and can mint reusable, non-ephemeral keys for every tag the client holds; those keys can outlive the secret. To cut CI off: remove `tag:ci` from the OAuth client, revoke every auth key it created for `tag:ci`, remove all `tag:ci` devices and rotate the CI machine account's token. If the secret leaked, also rotate the client secret and update `TAILSCALE_OAUTH_CLIENT_SECRET` in Bitwarden; the VM reads it only on its next fresh login.
 
 ### Upgrades and rollback
 

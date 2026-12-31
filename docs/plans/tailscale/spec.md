@@ -45,7 +45,7 @@ steps:
 
 | `DILU_TAILNET` | Key loaded | Result |
 |---|---|---|
-| `1` | yes (`DILU_KEYS` empty, or lists it with or without `?`) | join; the command never receives the key |
+| `1` | yes (`DILU_KEYS` empty, or lists it with or without `?`) | join; the command receives the key only when the job sets `DILU_TAILNET_PASS_KEY=1` |
 | `1` | no (not listed, or optional and absent) | exit 65; the command does not run |
 | unset or empty | yes | no join; the key is exported like any other secret |
 | unset or empty | no | no join |
@@ -129,7 +129,7 @@ This step is untested until AC 22. A destroyed runner skips all cleanup; Tailsca
 
 In a joined step the masker also replaces, in the command's output, on the console and in Loki: any `*.ts.net` name, any address in `100.64.0.0/10` and any address in `fd7a:115c:a1e0::/48`. The command can still run `tailscale status` and print device short names and login emails, which are not masked. So a joined step in a public repo keeps Loki shipping on, and no workflow text holds a tailnet literal: GitHub prints `run:` and `env:` before `dilu-env` starts.
 
-The key is masked in output like any secret but is not registered with `::add-mask::`, since the command never receives it.
+The key is masked in output like any secret. It is registered with `::add-mask::` only when the job sets `DILU_TAILNET_PASS_KEY=1`, the one case where the command receives it.
 
 ### Size and contents
 
@@ -145,7 +145,7 @@ Criteria 1 to 17 and 23 to 26 are checks in `tests/run.sh`, run by `make test` w
 2. WHEN `DILU_TAILNET` is unset or empty THE SYSTEM SHALL start no Tailscale process, set no proxy variable, print no Tailscale line and treat `TAILSCALE_OAUTH_CLIENT_SECRET` as any other secret.
 3. WHEN `DILU_TAILNET=1` and the key is not loaded THE SYSTEM SHALL exit 65 without starting `tailscaled` or the command; WHEN `DILU_TAILNET` holds another value THE SYSTEM SHALL exit 64 before `bws` runs.
 4. WHEN `DILU_TAILNET=1`, the job sets `TAILSCALE_OAUTH_CLIENT_SECRET` itself and Bitwarden does not supply it THE SYSTEM SHALL not use that variable and SHALL not run the command.
-5. WHEN a step joins THE SYSTEM SHALL keep the secret out of the command's environment and out of every argv and environment of `tailscale` and `tailscaled`, deliver it through the pipe with the two query parameters, and mask it in command output.
+5. WHEN a step joins THE SYSTEM SHALL keep the secret out of the command's environment (unless the job sets `DILU_TAILNET_PASS_KEY=1`) and out of every argv and environment of `tailscale` and `tailscaled`, deliver it through the pipe with the two query parameters, and mask it in command output.
 6. WHEN the secret is empty, does not start with `tskey-client-`, or contains `?`, whitespace or a newline, THE SYSTEM SHALL exit 65 before starting `tailscaled`, printing the key name and no part of the value.
 7. WHEN `tailscaled` exits early or `tailscale up` returns non-zero THE SYSTEM SHALL exit 69 without running the command, print one `tailnet join failed` line, and leave no daemon process.
 8. WHEN the join has not finished after 60 seconds THE SYSTEM SHALL stop it, exit 69 and not run the command; a join that finishes within 55 seconds SHALL succeed.
@@ -169,7 +169,7 @@ Image and live checks:
 23. WHEN `dilu-env` is killed with `SIGKILL` after `tailscaled` started THE SYSTEM SHALL run logout and stop `tailscaled` within 15 seconds.
 24. WHEN Loki shipping is on THE SYSTEM SHALL send the join lines, including a join failure, to the `job="dilu"` stream.
 25. WHEN a joined step's command prints an address in `100.64.0.0/10` or `fd7a:115c:a1e0::/48` THE SYSTEM SHALL replace it with `***`; addresses outside those ranges SHALL stay unchanged. A 128 KiB line full of such addresses SHALL be masked, with no address left, within 5 seconds.
-26. WHEN a joined step's command is a builtin that lists shell variables THE SYSTEM SHALL show it no copy of the key, and the key SHALL not appear in any `::add-mask::` line.
+26. WHEN a joined step's command is a builtin that lists shell variables THE SYSTEM SHALL show it no copy of the key, and the key SHALL not appear in any `::add-mask::` line, unless the job sets `DILU_TAILNET_PASS_KEY=1`.
 27. WHEN CI builds the image THE SYSTEM SHALL fail unless Trivy's package list holds `tailscale.com` at the version in `image/tailscale/go.mod`.
 28. Removed by owner decision (2026-12-31), with the `tailnet-smoke` job of AC 21.
 
