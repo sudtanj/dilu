@@ -179,6 +179,19 @@ func TestBinaryRejectsBeforeNetwork(t *testing.T) {
 	}
 }
 
+// AC 13 through the real binary and the real interface lookup.
+func TestBinaryNoPinWithoutTailscale0(t *testing.T) {
+	if _, err := net.InterfaceByName("tailscale0"); err == nil {
+		t.Skip("this machine has a tailscale0")
+	}
+	env := []string{"DILU_SSH_PASSWORD=" + testPassword}
+	p := start(t, env, nil, "--host", "100.64.0.1", "--user", testUser, "--command", "bash -s")
+	want := "dilu-ssh: error[usage]: " + noPinRefused + "\n"
+	if code := p.wait(t); code != 200 || p.stdout.String()+p.stderr.String() != want {
+		t.Errorf("exit %d, stderr %q", code, p.stderr.String())
+	}
+}
+
 // AC 6 through the real binary.
 func TestBinaryWrongHostKey(t *testing.T) {
 	sshd := newFakeSSHD(t, "ed25519")

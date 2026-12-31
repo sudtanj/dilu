@@ -398,7 +398,15 @@ func TestNoPinThroughTailscale(t *testing.T) {
 func TestNoPinOutsideTailscaleSendsNothing(t *testing.T) {
 	fakeTailnet(t, "100.64.0.2")
 	e := newEnv(t)
-	shortConnect(e)
+	sleeps := 0
+	e.a.sleep = func(context.Context, time.Duration) error {
+		if sleeps++; sleeps == 3 {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	d := &closeCounter{dialer: e.dial}
+	e.a.dialer = d
 	e.a.cfg.hostKey = nil
 	e.wantTool(e.run(), 203)
 	if !strings.Contains(e.errorLines()[0], "tailscale0") {
@@ -407,7 +415,54 @@ func TestNoPinOutsideTailscaleSendsNothing(t *testing.T) {
 	if len(e.sshd.header()) != 0 || len(e.sshd.attempts()) != 0 {
 		t.Error("the client spoke SSH")
 	}
-	if n := len(e.dial.dials()); n < 2 {
-		t.Errorf("%d dials, want a retry", n)
+	if d.closed != 3 {
+		t.Errorf("%d connections closed, want 3", d.closed)
+	}
+	if n := len(e.dial.dials()); n != 3 {
+		t.Errorf("%d dials, want 3", n)
+	}
+}
+
+// closeCounter counts the connections closed, from the one goroutine that dials.
+type closeCounter struct {
+	dialer
+	closed int
+}
+
+func (d *closeCounter) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	c, err := d.dialer.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	return countedConn{c, d}, nil
+}
+
+type countedConn struct {
+	net.Conn
+	d *closeCounter
+}
+
+func (c countedConn) Close() error {
+	c.d.closed++
+	return c.Conn.Close()
+}
+
+// AC 13: the retry covers a peer route that is not installed yet.
+func TestNoPinRouteAppears(t *testing.T) {
+	fakeTailnet(t)
+	lookups := 0
+	tailnetAddrs = func() []netip.Addr {
+		if lookups++; lookups == 1 {
+			return []netip.Addr{netip.MustParseAddr("100.64.0.2")}
+		}
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+	}
+	e := newEnv(t)
+	e.a.cfg.hostKey = nil
+	if code := e.run(); code != 0 {
+		t.Fatalf("exit %d\n%s", code, e.errb.String())
+	}
+	if n := len(e.dial.dials()); n != 2 {
+		t.Errorf("%d dials, want 2", n)
 	}
 }
