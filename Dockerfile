@@ -89,7 +89,7 @@ COPY --chmod=0755 bin/tail /out/usr/bin/tail
 # govulncheck and the race run are a separate release.yml job, because a cached layer would skip them.
 # The Dockerfile is copied in because one test of each module reads it (no -tags). The working
 # directory keeps the repo layout, so those tests find it at ../../Dockerfile.
-FROM golang:1.26-alpine3.25@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS gobase
+FROM golang:1.27-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS gobase
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOFLAGS="-mod=readonly -buildvcs=false"
 
 FROM gobase AS gotest
