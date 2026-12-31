@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -48,15 +49,42 @@ func (c *trackedConn) Close() error {
 	return c.Conn.Close()
 }
 
+// tailnetAddrs lists the addresses of tailscale0, none when it is missing or down. Tests replace it.
+var tailnetAddrs = func() []netip.Addr {
+	ifc, err := net.InterfaceByName("tailscale0")
+	if err != nil || ifc.Flags&net.FlagUp == 0 {
+		return nil
+	}
+	list, err := ifc.Addrs()
+	if err != nil {
+		return nil
+	}
+	var addrs []netip.Addr
+	for _, a := range list {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			addrs = append(addrs, p.Addr())
+		}
+	}
+	return addrs
+}
+
+// viaTailscale0 reports whether the kernel routed c into tailscale0, judged by the source address it
+// chose. Linux tailscaled routes IPv4 peers one /32 at a time, so any other address in 100.64.0.0/10
+// leaves by the default route.
+func viaTailscale0(c net.Conn) bool {
+	local, err := netip.ParseAddrPort(c.LocalAddr().String())
+	return err == nil && slices.Contains(tailnetAddrs(), local.Addr().Unmap())
+}
+
 // connect dials the host, directly or through the proxy. Only this stage is retried: a new ephemeral
 // node may not be in the peer's netmap yet, and nothing has been sent that could run twice.
 func connect(ctx context.Context, a *app) (*trackedConn, error) {
-	failed := newErr(classTunnel, "could not connect to the host")
+	const unreachable = "could not connect to the host"
 	var d proxy.ContextDialer = a.dialer
 	if a.cfg.proxy != "" {
 		p, err := proxy.SOCKS5("tcp", a.cfg.proxy, nil, a.dialer)
 		if err != nil {
-			return nil, failed
+			return nil, newErr(classTunnel, unreachable)
 		}
 		d = p.(proxy.ContextDialer)
 	}
@@ -68,21 +96,30 @@ func connect(ctx context.Context, a *app) (*trackedConn, error) {
 		attempt, stop := context.WithTimeout(budget, cmp.Or(a.connectTimeout, defaultConnectTimeout))
 		c, err := d.DialContext(attempt, "tcp", addr)
 		stop()
+		failed := unreachable
 		if err == nil {
-			return &trackedConn{Conn: c}, nil
+			if a.cfg.hostKey != nil || viaTailscale0(c) {
+				return &trackedConn{Conn: c}, nil
+			}
+			_ = c.Close()
+			failed = "the connection to the host did not go through tailscale0"
 		}
 		if a.sleep(budget, cmp.Or(a.retryPause, defaultRetryPause)) != nil {
-			return nil, failed
+			return nil, newErr(classTunnel, failed)
 		}
 	}
 }
 
-// handshake logs in over conn with the password, accepting only the pinned host key. It closes conn on
-// failure. No BannerCallback is set, so the server's banner is dropped.
+// handshake logs in over conn with the password, accepting only the pinned host key, or any key when
+// there is no pin (connect has then checked the route). It closes conn on failure. No BannerCallback is
+// set, so the server's banner is dropped.
 func handshake(ctx context.Context, a *app, conn *trackedConn) (*ssh.Client, error) {
-	algorithms := []string{a.cfg.hostKey.Type()}
-	if algorithms[0] == ssh.KeyAlgoRSA {
-		algorithms = []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+	var algorithms []string // nil means the library's defaults
+	if a.cfg.hostKey != nil {
+		algorithms = []string{a.cfg.hostKey.Type()}
+		if algorithms[0] == ssh.KeyAlgoRSA {
+			algorithms = []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+		}
 	}
 	var mismatch atomic.Bool
 	// x/crypto offers a password again after a partial success, up to 64 times.
@@ -100,7 +137,7 @@ func handshake(ctx context.Context, a *app, conn *trackedConn) (*ssh.Client, err
 		Auth:              []ssh.AuthMethod{ssh.PasswordCallback(password)},
 		HostKeyAlgorithms: algorithms,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
-			if bytes.Equal(key.Marshal(), a.cfg.hostKey.Marshal()) {
+			if a.cfg.hostKey == nil || bytes.Equal(key.Marshal(), a.cfg.hostKey.Marshal()) {
 				return nil
 			}
 			mismatch.Store(true)

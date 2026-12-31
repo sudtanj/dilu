@@ -333,3 +333,80 @@ func TestConfigReadsOnlyItsVariables(t *testing.T) {
 		}
 	}
 }
+
+const noPinRefused = "DILU_SSH_HOST_KEY is not set and --host is not a Tailscale address via tailscale0"
+
+// fakeTailnet stands in for tailscale0 with addrs; with none, the interface is absent or down.
+func fakeTailnet(t *testing.T, addrs ...string) {
+	t.Helper()
+	old := tailnetAddrs
+	t.Cleanup(func() { tailnetAddrs = old })
+	tailnetAddrs = func() []netip.Addr {
+		var out []netip.Addr
+		for _, a := range addrs {
+			out = append(out, netip.MustParseAddr(a))
+		}
+		return out
+	}
+}
+
+// AC 13
+func TestConfigWithoutPin(t *testing.T) {
+	const proxy = "socks5://127.0.0.1:1055"
+	cases := []struct {
+		name, host, pin, proxy string
+		tun, ok                bool
+	}{
+		{"IPv4 peer", "100.64.0.1", "", "", true, true},
+		{"top of the IPv4 range", "100.127.255.254", "", "", true, true},
+		{"under the service range", "100.100.99.255", "", "", true, true},
+		{"over the service range", "100.100.101.0", "", "", true, true},
+		{"bottom of the service range", "100.100.100.0", "", "", true, false},
+		{"top of the service range", "100.100.100.255", "", "", true, false},
+		{"end of the IPv6 range", "fd7a:115c:a1e0:ffff:ffff:ffff:ffff:ffff", "", "", true, true},
+		{"IPv6 peer", "fd7a:115c:a1e0::1", "", "", true, true},
+		{"blank pin", "100.64.0.1", " \n", "", true, true},
+		{"below the range", "100.63.255.255", "", "", true, false},
+		{"above the range", "100.128.0.0", "", "", true, false},
+		{"LAN address", "192.0.2.77", "", "", true, false},
+		{"other ULA", "fd7a:115c:a1e1::1", "", "", true, false},
+		{"IPv4-mapped", "::ffff:100.64.0.1", "", "", true, false},
+		{"service address", "100.100.100.100", "", "", true, false},
+		{"service range", "100.100.100.1", "", "", true, false},
+		{"no tailscale0", "100.64.0.1", "", "", false, false},
+		{"proxy mode", "100.64.0.1", "", proxy, false, false},
+		{"proxy beside tailscale0", "100.64.0.1", "", proxy, true, false},
+		{"blank pin and proxy", "100.64.0.1", " \t\r\n", proxy, true, false},
+		{"blank pin, no tailscale0", "100.64.0.1", " ", "", false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.tun {
+				fakeTailnet(t, "100.64.0.2")
+			} else {
+				fakeTailnet(t)
+			}
+			env := validEnv(t)
+			env["DILU_SSH_HOST_KEY"], env["ALL_PROXY"] = c.pin, c.proxy
+			cfg, err := loadConfig(getenvOf(env), argsWith("--host", c.host))
+			if !c.ok {
+				wantUsage(t, err, noPinRefused, c.host)
+				return
+			}
+			if err != nil || cfg.hostKey != nil {
+				t.Fatalf("host key %v, err %v", cfg.hostKey, err)
+			}
+		})
+	}
+}
+
+// AC 13: a variable that is not set at all reads as blank.
+func TestConfigPinUnset(t *testing.T) {
+	fakeTailnet(t, "100.64.0.2")
+	env := validEnv(t)
+	delete(env, "DILU_SSH_HOST_KEY")
+	cfg, err := loadConfig(getenvOf(env), argsWith("--host", "100.64.0.1"))
+	if err != nil || cfg.hostKey != nil {
+		t.Fatalf("host key %v, err %v", cfg.hostKey, err)
+	}
+}
