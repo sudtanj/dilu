@@ -205,4 +205,4 @@ A spec that needs any of these MUST first amend this section.
 - Reviewers MUST check each pull request against these principles. Unjustified complexity or a
   principle violation without a Complexity Tracking entry blocks merge.
 
-**Version**: 3.0.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-30
+**Version**: 3.0.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-31

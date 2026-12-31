@@ -334,20 +334,18 @@ Owner gate, before the dilu PR merges (spec "Owner setup" 1 to 7), because the P
 - `tag:ci` owned by admins only, owning no tag, in no `ssh` or `autoApprovers` rule; OAuth client with `auth_keys` and `tag:ci`.
 - ACL: named hosts, one port per grant, `*` rules removed or narrowed, `tests` denying the VM's ports 22 and 6768.
 - A machine account for CI that no other workflow uses; the key never in the `DOCKERHUB_TOKEN` project.
-- GitHub environment `tailnet` in dilu holding `TAILNET_BWS_ACCESS_TOKEN`, deployment policy `main` only, created before the merge. Consumer environments the same.
-- dilu `main` protected.
-- Pre-merge check, run and read by whoever marks the PR ready: `gh api repos/sudtanj/dilu/environments/tailnet/deployment-branch-policies` lists exactly one policy, `main`, of type branch; `gh api repos/sudtanj/dilu/environments/tailnet` shows custom branch policies on. An error or any other entry blocks the merge.
+- dilu holds no tailnet token and has no `tailnet` environment (owner decision). Each consumer repo creates its own `tailnet` environment holding `TAILNET_BWS_ACCESS_TOKEN`, deployment policy `main` only, before its joining workflow merges.
 
 No consumer tool is needed for the dilu merge; that gate sits on the consumer pull request.
 
 Order:
 
 1. The step 6 PR can merge first; it has no effect until a job sets `DILU_TAILNET`.
-2. Merge the dilu PR. `main` builds, pushes `sha-<commit>`, and both `tailnet-smoke` entries join the real tailnet. This is the first real join and the first real TUN run: PR CI sees only fakes and a bogus key.
+2. Merge the dilu PR. `main` builds and pushes `sha-<commit>`; dilu's CI never joins the real tailnet. The first real join happens in the infrastructure repo's workflow.
 3. The owner checks the admin console 2 hours later for leftover `tag:ci` devices.
 4. The consumer re-pins the new digest first (the infrastructure repo moves every pin together). Its pull request that sets `DILU_TAILNET` states the job, tool and mode, adds the cleanup step, and does not merge without them.
 5. AC 22 in each mode, plus one hand cancel and one step timeout.
-6. Tag a version only after AC 22. The `tag` job itself checks the `main` run.
+6. Tag a version only after AC 22.
 
 Rollback, in this order, because an older image ignores `DILU_TAILNET` and exports the key to the command:
 

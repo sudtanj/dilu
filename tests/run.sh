@@ -2448,7 +2448,8 @@ code=- out="${snip:0:200}" ck $? "ts-AC10: README.md has the spec's cleanup step
 
 if [[ -r $wf ]]; then
 	all=''
-	for f in "$here"/../.github/workflows/*.yml; do
+	for f in "$here"/../.github/workflows/*.yml "$here"/../.github/workflows/*.yaml; do
+		[[ -e $f ]] || continue
 		while IFS= read -r l; do [[ $l =~ ^\ *# ]] || all+=$l$'\n'; done <"$f"
 	done
 	problems=''
@@ -2457,6 +2458,9 @@ if [[ -r $wf ]]; then
 	done
 	[[ -z $problems ]]
 	code=- out="named:$problems" ck $? "ts-AC21: no workflow names the tailnet key, token, environment or opt-in"
+
+	job tag
+	wants "tag waits for build and smoke" 'needs: [build, smoke]'
 
 	job build
 	wants "ts-AC27: build checks Trivy's package list for tailscale.com" 'list-all-pkgs: true' 'tailscale.com' 'image/tailscale/go.mod' 'jq'
