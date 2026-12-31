@@ -259,9 +259,14 @@ value Bitwarden holds, masked like any other secret. `DILU_TAILNET_PASS_KEY` nee
 `DILU_TAILNET: "1"`: without it, or with a value other than `1`, the step exits 64 before it loads
 secrets. An empty value counts as unset.
 
-With `DILU_TAILNET_PASS_KEY` set, your command and every process it starts hold a credential that can
-mint auth keys for the tags of the OAuth client. Set it only on a step that needs the secret, and read
-[revoking access](#revoking-access) before you do.
+With `DILU_TAILNET_PASS_KEY` set, your command and every process it starts hold the OAuth client
+secret. It works until you rotate it, gives API access with every scope the client has, and can mint
+auth keys for every tag the client holds. Any process of the same user in the job can read it from
+`/proc` while the step runs, even after your script unsets it. Do not capture or redirect
+`dilu-env`'s own stdout on such a step, because the `::add-mask::` lines carry the value. The flag
+comes from the job environment, including `GITHUB_ENV` written by an earlier step; set
+`DILU_TAILNET_PASS_KEY: ""` on a joined step to pin it off. Set it only on a step that needs the
+secret, and read [revoking access](#revoking-access) before you do.
 
 An image without this feature ignores `DILU_TAILNET_PASS_KEY`: the step joins and your command does
 not get the secret. Pin a digest that has it before a step depends on it.
@@ -391,7 +396,7 @@ the device after it goes offline.
 
 ### Revoking access
 
-A holder of the secret can mint reusable, non-ephemeral keys for every tag the client holds, and those keys can outlive the secret. To cut CI off: remove `tag:ci` from the OAuth client, revoke every auth key it created for `tag:ci`, remove all `tag:ci` devices and rotate the CI machine account's token. If the secret leaked, also rotate the client secret and update `TAILSCALE_OAUTH_CLIENT_SECRET` in Bitwarden; the VM reads it only on its next fresh login.
+A holder of the secret gets API access with every scope the client has, which may include deleting or retagging devices and approving routes, and can mint reusable, non-ephemeral keys for every tag the client holds; those keys can outlive the secret. To cut CI off: remove `tag:ci` from the OAuth client, revoke every auth key it created for `tag:ci`, remove all `tag:ci` devices and rotate the CI machine account's token. If the secret leaked, also rotate the client secret and update `TAILSCALE_OAUTH_CLIENT_SECRET` in Bitwarden; the VM reads it only on its next fresh login.
 
 ### Upgrades and rollback
 
