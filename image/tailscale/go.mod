@@ -110,7 +110,7 @@ require (
 	k8s.io/client-go v0.37.0 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 	software.sslmate.com/src/go-pkcs12 v0.7.3 // indirect
-	tailscale.com v1.106.7 // indirect
+	tailscale.com v1.106.8 // indirect
 )
 
 tool (
