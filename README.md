@@ -449,6 +449,8 @@ You can leave `DILU_SSH_HOST_KEY` unset or empty when all of these hold:
 - `--host` is a Tailscale address: `100.64.0.0/10` outside `100.100.100.0/24`, or
   `fd7a:115c:a1e0::/48`.
 - The connection leaves from an address of `tailscale0`, which `dilu-ssh` checks before it speaks SSH.
+  It also binds the socket to `tailscale0`, so a peer route that vanishes mid-run cannot send the
+  connection out by the default route.
 
 `dilu-ssh` then accepts any host key, and the WireGuard key of the peer that owns the address is what
 identifies the host. Your tailnet's control server and whoever can change which device holds that

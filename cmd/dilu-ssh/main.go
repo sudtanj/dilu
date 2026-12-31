@@ -52,9 +52,23 @@ func run() (code int) {
 		}
 	}()
 
+	// Without a pin, bind to tailscale0 too: if the peer route vanishes mid-connection the kernel
+	// cannot fall back to the default route with the password still to come.
+	d := &net.Dialer{}
+	if cfg.hostKey == nil {
+		d.Control = func(_, _ string, c syscall.RawConn) error {
+			var serr error
+			if err := c.Control(func(fd uintptr) {
+				serr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, "tailscale0")
+			}); err != nil {
+				return err
+			}
+			return serr
+		}
+	}
 	return execute(ctx, &app{
 		cfg:       cfg,
-		dialer:    &net.Dialer{},
+		dialer:    d,
 		stdin:     os.Stdin,
 		stdout:    os.Stdout,
 		stderr:    os.Stderr,
