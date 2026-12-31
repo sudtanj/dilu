@@ -178,7 +178,7 @@ Then retarget the PR to `main`. Updating the pushed branch needs `git push --for
 ### Step 5: release
 
 1. Before merging, record the digest of the post-#8 `main` image. This is the rollback floor.
-2. Merge. Wait for the `main` run, including `smoke` and `tailnet-smoke`, to pass.
+2. Merge. Wait for the `main` run, including `smoke`, to pass.
 3. Tag the merge commit with the next `vX.Y.Z` (no git tag existed on 2026-12-30) so the `tag` job publishes a version.
 4. Give the consumer the new digest.
 
