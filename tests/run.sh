@@ -2403,7 +2403,7 @@ done
 [[ -z $leak ]] && ((seen > 0 && ts_ok))
 out="$seen files: $leak" ck $? "ts-AC5: no recorded argv or environment in any run holds the key"
 
-# --- ts-AC21, AC27, AC28: the release workflow ---
+# --- ts-AC18 to AC21, AC27: the release workflow ---
 # The Makefile mounts .github/workflows at /.github/workflows for this.
 wf=$here/../.github/workflows/release.yml
 # job NAME: sets $blk to that job's lines, comments dropped.
@@ -2442,55 +2442,28 @@ snippet() {
 }
 snippet "$here/../docs/plans/tailscale/spec.md"
 spec_snip=$snip
-for f in README.md .github/workflows/release.yml; do
-	snippet "$here/../$f"
-	[[ -n $spec_snip && $snip == "$spec_snip" ]]
-	code=- out="${snip:0:200}" ck $? "ts-AC10: $f has the spec's cleanup step"
-done
+snippet "$here/../README.md"
+[[ -n $spec_snip && $snip == "$spec_snip" ]]
+code=- out="${snip:0:200}" ck $? "ts-AC10: README.md has the spec's cleanup step"
 
 if [[ -r $wf ]]; then
-	job tailnet-smoke
-	smoke=$blk
-	wants "ts-AC21: tailnet-smoke: main-only push, tailnet environment, one job per mode" \
-		'name: tailnet-smoke (${{ matrix.mode }})' 'needs: build' "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" \
-		'environment: tailnet' 'timeout-minutes: 10' 'fail-fast: false' 'mode: proxy' 'mode: tun' '--user 1001' \
-		'--user 0 --cap-add=NET_ADMIN --device=/dev/net/tun' '${{ needs.build.outputs.run_ref }}'
-	wants "ts-AC21: tailnet-smoke: dedicated token, only the Tailscale key, leaves and checks the output and memory" \
-		'BWS_ACCESS_TOKEN: ${{ secrets.TAILNET_BWS_ACCESS_TOKEN }}' $'DILU_KEYS: TAILSCALE_OAUTH_CLIENT_SECRET\n' 'DILU_TAILNET: "1"' \
-		'shell: bash --noprofile --norc -euo pipefail {0}' 'dilu-env bash' 'tailnet joined' 'logout' 'VmHWM'
-	[[ $smoke =~ ts\\?\.net && $smoke == *100* ]]
-	code=- out='' ck $? "ts-AC21: tailnet-smoke looks for tailnet names and addresses in the output"
-	[[ -n $smoke && $smoke != *uses:* && $smoke != *secrets.BWS_ACCESS_TOKEN* ]]
-	code=- out='' ck $? "ts-AC21: tailnet-smoke runs no action and no other token"
-
 	all=''
-	while IFS= read -r l; do [[ $l =~ ^\ *# ]] || all+=$l$'\n'; done <"$wf"
-	problems=''
-	for t in TAILSCALE_OAUTH_CLIENT_SECRET TAILNET_BWS_ACCESS_TOKEN 'environment: tailnet'; do
-		rest=${all//"$t"/} in_job=${smoke//"$t"/}
-		((${#all} - ${#rest} == ${#smoke} - ${#in_job} && ${#all} > ${#rest})) || problems+=" [$t]"
+	for f in "$here"/../.github/workflows/*.yml; do
+		while IFS= read -r l; do [[ $l =~ ^\ *# ]] || all+=$l$'\n'; done <"$f"
 	done
-	[[ $all != *pull_request_target* ]] || problems+=' pull_request_target'
+	problems=''
+	for t in TAILSCALE_OAUTH_CLIENT_SECRET TAILNET_BWS_ACCESS_TOKEN 'environment: tailnet' DILU_TAILNET pull_request_target; do
+		[[ $all != *"$t"* ]] || problems+=" [$t]"
+	done
 	[[ -z $problems ]]
-	code=- out="outside tailnet-smoke or missing:$problems" ck $? "ts-AC21: key, token and environment appear only in tailnet-smoke"
-
-	job tag
-	wants "ts-AC28: tag may read Actions runs and runs the main-run check before it tags" \
-		'contents: read' 'actions: read' 'needs: [build, smoke]' 'GH_TOKEN: ${{ github.token }}' \
-		'.github/check-main-run.sh "$GITHUB_SHA"'
-	[[ $blk == *'.github/check-main-run.sh'*'imagetools create'* ]]
-	code=- out='' ck $? "ts-AC28: the check comes before the version tag is created"
+	code=- out="named:$problems" ck $? "ts-AC21: no workflow names the tailnet key, token, environment or opt-in"
 
 	job build
 	wants "ts-AC27: build checks Trivy's package list for tailscale.com" 'list-all-pkgs: true' 'tailscale.com' 'image/tailscale/go.mod' 'jq'
 	[[ $blk =~ make\ check-tailscale[[:space:]] ]]
 	code=- out='' ck $? "ts-AC18: build runs make check-tailscale"
-	wants "ts-AC19, AC20, AC28: build runs the host checks" 'make check-tailscale-sum' \
-		'tests/check-size.sh' 'tests/check-tun.sh' 'tests/check-main-run.sh'
-	wants "ts-AC21: build declares and writes run_ref" \
-		'run_ref: ${{ steps.push.outputs.run_ref }}' 'echo "run_ref=$REPO@${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"'
-	wants "ts-AC28: a main run fails when sha-<commit> is not this run's build" \
-		'if [[ $GITHUB_REF == refs/heads/main ]]; then' '[[ ${BASH_REMATCH[1]} == "$digest" ]] || {'
+	wants "ts-AC19, AC20: build runs the host checks" 'make check-tailscale-sum' \
+		'tests/check-size.sh' 'tests/check-tun.sh'
 else
 	fail "ts-AC21: $wf is not mounted in the test container"
 fi

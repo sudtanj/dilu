@@ -80,8 +80,8 @@ never starts.
 - Verification commands MUST be deterministic: same code, same result, no reliance on network
   timing or wall-clock luck. Unit tests MUST use a fake `bws`, `curl` and `tailscale` instead of
   the network.
-- Exception: the tailnet join-limit test (spec AC 8), the signal tests (AC 10) and the live
-  release gate rely on wall-clock and network timing.
+- Exception: the tailnet join-limit test (spec AC 8) and the signal tests (AC 10) rely on
+  wall-clock timing.
 - A task is complete only when its verification commands pass in CI. "Works on my machine" and
   manual inspection do not count.
 - Bug fixes MUST add a test that fails before the fix and passes after it.
@@ -150,17 +150,14 @@ guards against accidental use only: a command that knows the path can run it.
   only at the digest the smoke job passed.
 - The workflow MUST load Docker Hub credentials from Bitwarden Secrets Manager into
   `DOCKERHUB_TOKEN` and `DOCKER_HUB_KEY` (access tokens; the user is the image namespace). GitHub
-  MUST store only two Bitwarden credentials: the repository secret `BWS_ACCESS_TOKEN`, and
-  `TAILNET_BWS_ACCESS_TOKEN`, a dedicated machine account's token held by the environment `tailnet`,
-  which only `main` may use. The workflow finds each secret by its Bitwarden key, so GitHub holds no
-  secret IDs.
+  MUST store only one Bitwarden credential, the repository secret `BWS_ACCESS_TOKEN`. The workflow
+  finds each secret by its Bitwarden key, so GitHub holds no secret IDs.
 - The workflow MUST pass the token to `docker login` through stdin and log out in a step that
   runs even when earlier steps fail.
 - Every third-party action MUST be pinned by full commit SHA. The workflow MUST declare minimal
   `permissions:` (`contents: read`) and MUST NOT use `pull_request_target`.
-- On pushes to `main` the workflow MUST join the real tailnet with the built image, and it MUST
-  tag a version only after that run succeeded for the same commit. Only the `tag` job MAY also
-  have `actions: read`.
+- dilu's workflows MUST NOT join a tailnet or hold a tailnet token. The real join is checked in the
+  consuming infrastructure repository.
 
 Rationale: one pipeline builds what users run, so a release is reproducible from a commit, and
 the Docker Hub token rotates in Bitwarden, not in GitHub.

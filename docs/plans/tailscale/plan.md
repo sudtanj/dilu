@@ -2,6 +2,8 @@
 
 Status: 2026-12-30, with the devops and security assessments and the critic review folded in. Nothing was built or run. Spec: `docs/plans/tailscale/spec.md` (AC numbers below are its). There is no design.md; the change has no UI.
 
+Changed by owner decision on 2026-12-31: dilu's CI does not join a tailnet, and the real join is verified in the consuming infrastructure repo. The `tailnet-smoke` job, the `tag` job's `main`-run check (`check-main-run.sh`, its test and fake `gh`), the dilu `tailnet` environment and AC 21 and AC 28 are removed. Where the text below mentions them, it records the earlier design.
+
 Do not build this on the planning VM: no `docker`, `make`, `go build` or test runs there. Builds and tests run in GitHub Actions on a draft pull request.
 
 ## Architecture decision
@@ -197,7 +199,7 @@ Order: 1, then 2, then 3, then 4 and 5 (parallel, both after 3; step 5 also wait
 - Acceptance: the spec's documentation section is covered; no real address, tailnet, host or email in either file.
 - Constraints: load `feiyi-anti-slop-writing` and `stop-slop` first. The repo is public.
 
-### Step 5: release workflow live join
+### Step 5: release workflow live join (removed, see the note at the top)
 
 - Precondition: the lead has written the memory ceiling into step 1.
 - Files: `.github/workflows/release.yml`, `.github/check-main-run.sh`, `tests/check-main-run.sh`, `tests/fake/gh`, `tests/run.sh`, `Makefile` (mount `.github/workflows` read-only into the test container; lint the new scripts).
@@ -254,14 +256,14 @@ All in CI on the draft PR. Nothing runs on the planning VM.
 | 18 | real binary | `make check-tailscale` |
 | 19 | exact cap and cap plus one; driver printed | `tests/check-size.sh`, `make check-size` |
 | 20 | corrupted `go.sum` fails the build | `make check-tailscale-sum` |
-| 21 | workflow text; live join in both matrix entries | `tests/run.sh`, `tailnet-smoke` |
+| 21 | removed; no workflow names the tailnet key, token, environment or opt-in | `tests/run.sh` |
 | 22 | owner, manual: once per mode, allowed and refused port, one hand cancel, one step timeout | pass/fail below |
 | 23 | `kill -9` of `dilu-env` from outside and as `kill -9 $PPID`: logout and stop recorded within 15 s | `tests/run.sh` |
 | 24 | join, failure and warning lines in the `dilu` stream bodies | `tests/run.sh` |
 | 25 | address range edges; 128 KiB of addresses within 5 s | `tests/run.sh` |
 | 26 | `eval 'declare -p'` finds no key; no `::add-mask::` of it | `tests/run.sh` |
 | 27 | Trivy package list holds the version | release `build` job |
-| 28 | fake `gh`: no run, error, entry missing or failed, both successful | `tests/check-main-run.sh` |
+| 28 | removed | none |
 
 AC 22 result (pass or fail only, never a host, address or port): proxy not run; TUN not run; cancel not run; step timeout not run.
 

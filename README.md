@@ -363,7 +363,7 @@ the device after it goes offline.
 5. Create a machine account for CI that no other workflow uses, and give it read access to the project that holds `TAILSCALE_OAUTH_CLIENT_SECRET` and the projects a joined job needs, including the Loki keys. Never add the key to the project that holds `DOCKERHUB_TOKEN`. The account can read every secret in those projects, and the OAuth secret can mint keys for every tag the client holds, including the VM's. A leak from CI therefore reaches as far as the VM's credentials do.
 6. In GitHub, create the environment `tailnet` with a deployment policy that allows the branch `main`
    only, then store the CI machine account's token in it as `TAILNET_BWS_ACCESS_TOKEN`, never as a repository
-   secret. Do this in dilu and in each consumer repository, before any workflow names the
+   secret. Do this in each consumer repository, before any workflow names the
    environment: GitHub creates a missing environment with no protection. For a private repository,
    check that your GitHub plan enforces environment branch policies.
 7. Protect `main`, then check that the policy lists `main` and nothing else:
@@ -444,8 +444,8 @@ make check-tailscale-sum  # a wrong go.sum fails the image build
 ```
 
 `make test` also runs the TUN tests when `/dev/net/tun` exists (`TUN_DEVICE` overrides the path), and
-fails without it when `CI=true`. On pushes to `main`, the `tailnet-smoke` job of the release workflow
-joins the real tailnet in both modes, and a `v*` tag needs that run to have passed for its commit.
+fails without it when `CI=true`. No dilu workflow joins a tailnet: the real join is checked in the
+repository that consumes the image.
 
 `make image` also runs the Go checks for `dilu-gcp-ssh` (`gofmt`, `go vet`, `go test`)
 in a build stage, so a Go failure fails the build. `govulncheck` and `go test -race` run in the
