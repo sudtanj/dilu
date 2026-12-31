@@ -32,7 +32,9 @@ must not crowd out the job.
 - `dilu-env` MUST join the tailnet only in a step that sets `DILU_TAILNET=1`. In that step it MUST
   keep `TAILSCALE_OAUTH_CLIENT_SECRET` to itself: it passes the key to `tailscale`
   through a pipe and MUST NOT export it or put it in a file, argument list or the environment of
-  another process.
+  another process. The one exception: when the job itself sets `DILU_TAILNET_PASS_KEY=1`,
+  `dilu-env` exports the key to the wrapped command and masks it like any loaded secret, including
+  `::add-mask::` on GitHub. A secret of that name in Bitwarden MUST NOT turn the exception on.
 
 Rationale: CI vendors reuse workspaces and env files across steps; keeping secrets in process
 memory scopes them to the step that asked.
@@ -102,7 +104,7 @@ Rationale: people trust this image with their credentials; that trust needs proo
   process environment and argument list.
   The other exception is `TAILSCALE_OAUTH_CLIENT_SECRET` in a step that sets `DILU_TAILNET=1`:
   `dilu-env` MUST NOT export it to the
-  wrapped command (Principle II).
+  wrapped command unless the job sets `DILU_TAILNET_PASS_KEY=1` (Principle II).
 - `bws` MUST exit before the wrapped command starts, so no ancestor of that command holds the
   token in its process environment.
 - The Bitwarden password manager vault (`bw`, usernames and passwords) is deferred to a later
@@ -208,4 +210,4 @@ A spec that needs any of these MUST first amend this section.
 - Reviewers MUST check each pull request against these principles. Unjustified complexity or a
   principle violation without a Complexity Tracking entry blocks merge.
 
-**Version**: 3.2.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-31
+**Version**: 3.3.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-31

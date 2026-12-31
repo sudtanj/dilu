@@ -45,7 +45,7 @@ steps:
 
 | `DILU_TAILNET` | Key loaded | Result |
 |---|---|---|
-| `1` | yes (`DILU_KEYS` empty, or lists it with or without `?`) | join; the command never receives the key |
+| `1` | yes (`DILU_KEYS` empty, or lists it with or without `?`) | join; the command receives the key only when the job sets `DILU_TAILNET_PASS_KEY=1` |
 | `1` | no (not listed, or optional and absent) | exit 65; the command does not run |
 | unset or empty | yes | no join; the key is exported like any other secret |
 | unset or empty | no | no join |
@@ -129,7 +129,7 @@ This step is untested until AC 22. A destroyed runner skips all cleanup; Tailsca
 
 In a joined step the masker also replaces, in the command's output, on the console and in Loki: any `*.ts.net` name, any address in `100.64.0.0/10` and any address in `fd7a:115c:a1e0::/48`. The command can still run `tailscale status` and print device short names and login emails, which are not masked. So a joined step in a public repo keeps Loki shipping on, and no workflow text holds a tailnet literal: GitHub prints `run:` and `env:` before `dilu-env` starts.
 
-The key is masked in output like any secret but is not registered with `::add-mask::`, since the command never receives it.
+The key is masked in output like any secret. It is registered with `::add-mask::` only when the job sets `DILU_TAILNET_PASS_KEY=1`, the one case where the command receives it.
 
 ### Size and contents
 
